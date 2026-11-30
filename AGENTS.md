@@ -14,6 +14,10 @@ issue. See `docs/agents/triage-labels.md`.
 
 This is a single-context repo. See `docs/agents/domain.md`.
 
+### Frontend interaction and loading
+
+For interaction or loading changes, consult the relevant [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance) guide (e.g. `tabs`, `menu`, or `optimize-image-priority`). Set `DISABLE_TELEMETRY=1` when using its CLI. In the PR, name the guidance applied and the browser behavior or measurement used to verify it.
+
 ## Verify your change (command surface)
 
 Run from the repo root. CI runs the same commands, so local green ≈ CI green:

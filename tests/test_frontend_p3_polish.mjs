@@ -103,7 +103,7 @@ for (const locale of ['zh', 'en']) {
   }
 }
 
-test('mobile rendered assets preserve the search CSS version and refresh the full-audit JS version in both locales', () => {
+test('mobile rendered assets use the current CSS and JS versions in both locales', () => {
   for (const locale of ['en', 'zh']) {
     const result = render('mobile/new_books.html', newList([]), locale);
     const urls = result.nodes.flatMap(node => {
@@ -115,7 +115,7 @@ test('mobile rendered assets preserve the search CSS version and refresh the ful
     assert.equal(urls.length, 2);
     const expectedVersions = new Map([
       ['/static/mobile/css/mobile.css', 'awards-neutral-20261009'],
-      ['/static/mobile/js/mobile.js', 'audit-followup-20261009'],
+      ['/static/mobile/js/mobile.js', 'keyboard-detail-tabs'],
     ]);
     assert.deepEqual(urls.map(url => url.pathname).sort(), [...expectedVersions.keys()].sort());
     for (const url of urls) assert.equal(url.searchParams.get('v'), expectedVersions.get(url.pathname));

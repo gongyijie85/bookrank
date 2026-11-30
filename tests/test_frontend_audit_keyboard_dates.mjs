@@ -141,6 +141,53 @@ test('actual mobile language keyboard entry, roving selection, native Enter and 
   f.globe.click(); f.document.fire('click', { target: new Element() }); assert.equal(f.dropdown.classList.contains('open'), false);
 });
 
+for (const bookIndex of ['0', null]) test(`mobile detail tabs separate focus from activation (index ${bookIndex})`, () => {
+  const tabs = ['description', 'details'].map(name => new Element({ 'data-tab': name }));
+  const panels = ['description', 'details'].map(name => new Element({ 'data-panel': name }));
+  const wrapper = new Element({ 'data-isbn': '9780143127550', ...(bookIndex === null ? {} : { 'data-book-index': bookIndex }) });
+  const list = new Element();
+  const document = { querySelector: () => wrapper };
+  const requests = [];
+  for (const tab of tabs) {
+    list.appendChild(tab);
+    tab.focus = () => { document.activeElement = tab; };
+  }
+  wrapper.querySelectorAll = selector => selector === '.m-tab-btn' ? tabs : panels;
+  wrapper.querySelector = selector => selector === '.m-detail-tabs' ? list : new Element();
+  const mobile = source('static/mobile/js/mobile.js');
+  const start = mobile.indexOf('    function switchDetailTab');
+  const end = mobile.indexOf('    // ===== 4d.', start);
+  vm.runInNewContext(mobile.slice(start, end) + '\ninitDetailTabs();', {
+    document, URLSearchParams, fetch: url => { requests.push(url); return Promise.resolve({ ok: false }); }
+  });
+  const [intro, details] = tabs;
+  intro.setAttribute('aria-selected', 'true');
+  details.setAttribute('aria-selected', 'false');
+  panels[0].hidden = false;
+  panels[1].hidden = true;
+  intro.focus();
+  for (const [key, target] of [['End', details], ['ArrowRight', intro], ['ArrowLeft', details], ['Home', intro], ['ArrowRight', details]]) {
+    document.activeElement.fire('keydown', { key });
+    assert.equal(document.activeElement, target, key);
+    assert.equal(intro.getAttribute('aria-selected'), 'true');
+    assert.equal(details.getAttribute('aria-selected'), 'false');
+    assert.equal(panels[0].hidden, false);
+    assert.equal(panels[1].hidden, true);
+  }
+  list.fire('focusout', { relatedTarget: new Element() });
+  assert.equal(intro.tabIndex, 0);
+  assert.equal(details.tabIndex, -1);
+  assert.deepEqual(requests, []);
+  // Native buttons dispatch click for both Enter and Space.
+  details.fire('click');
+  assert.equal(details.getAttribute('aria-selected'), 'true');
+  assert.equal(panels[0].hidden, true);
+  assert.equal(panels[1].hidden, false);
+  intro.fire('click');
+  details.fire('click');
+  assert.equal(requests.length, bookIndex === null ? 0 : 1);
+});
+
 function analytics() {
   const document = new Element(); const html = new Element({ 'data-lang': 'zh', lang: 'zh-CN' }); document.documentElement = html;
   const window = new Element(); window.__APP_LANG__ = 'zh'; window.location = new URL('https://bookrank.test/analytics?lang=zh');
