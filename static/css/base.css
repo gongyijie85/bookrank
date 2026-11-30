@@ -452,6 +452,8 @@ h4 { font-size: 1.125rem; }
 }
 
 .lang-dropdown.open {
+    /* Keyboard focus must be available on the frame that opens the menu. */
+    transition-property: opacity, transform;
     opacity: 1;
     visibility: visible;
     transform: translateY(0);

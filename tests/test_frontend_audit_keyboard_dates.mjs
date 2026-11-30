@@ -60,6 +60,47 @@ class Element {
   querySelectorAll() { return []; }
 }
 
+test('desktop language menu supports keyboard entry, navigation, selection and dismissal', () => {
+  const document = new Element();
+  const trigger = new Element({ 'aria-expanded': 'false' });
+  const menu = new Element();
+  const items = [new Element(), new Element()];
+  const outside = new Element();
+  for (const item of items) menu.appendChild(item);
+  const nodes = { 'lang-globe': trigger, 'lang-dropdown': menu, 'lang-opt-zh': items[0], 'lang-opt-en': items[1] };
+  document.getElementById = id => nodes[id];
+  menu.querySelectorAll = () => items;
+  for (const node of [...Object.values(nodes), outside]) node.focus = () => { document.activeElement = node; };
+  const chosen = [];
+  const base = source('static/js/base.js');
+  const start = base.indexOf('    function initLanguageMenu()');
+  const end = base.indexOf('     * Update language dropdown UI state', start);
+  assert.ok(start >= 0 && end > start);
+  vm.runInNewContext(base.slice(start, base.lastIndexOf('    /**', end)) + '\ninitLanguageMenu();',
+    { document, setGlobalLanguage: value => chosen.push(value) });
+  trigger.fire('keydown', { key: 'ArrowUp' });
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  assert.equal(document.activeElement, items[1]);
+  for (const [key, index] of [['ArrowDown', 0], ['ArrowUp', 1], ['Home', 0], ['End', 1]]) {
+    menu.fire('keydown', { key, target: document.activeElement });
+    assert.equal(document.activeElement, items[index]);
+  }
+  menu.fire('keydown', { key: 'Escape', target: items[1] });
+  assert.equal(document.activeElement, trigger);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  trigger.fire('click');
+  items[1].fire('click');
+  assert.deepEqual(chosen, ['en']);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  for (const event of ['focusin', 'click']) {
+    trigger.fire('keydown', { key: 'ArrowDown' });
+    outside.focus();
+    document.fire(event, { target: outside });
+    assert.equal(document.activeElement, outside);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  }
+});
+
 function languageMenu() {
   const document = new Element(); const globe = new Element({ 'aria-expanded': 'false' }); const dropdown = new Element();
   const buttons = ['zh', 'en'].map(lang => new Element({ 'data-lang': lang, role: 'menuitem' }));

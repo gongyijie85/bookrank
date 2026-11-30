@@ -651,13 +651,7 @@
             });
         }
 
-        const langGlobe = document.getElementById('lang-globe');
-        const langOptZh = document.getElementById('lang-opt-zh');
-        const langOptEn = document.getElementById('lang-opt-en');
-
-        if (langGlobe) langGlobe.addEventListener('click', toggleLangMenu);
-        if (langOptZh) langOptZh.addEventListener('click', () => setGlobalLanguage('zh'));
-        if (langOptEn) langOptEn.addEventListener('click', () => setGlobalLanguage('en'));
+        initLanguageMenu();
     }
 
     /**
@@ -733,32 +727,76 @@
 
     // ===== Language Functions =====
 
-    /**
-     * Toggle language dropdown menu
-     * @param {Event} event - Click event
-     */
-    function toggleLangMenu(event) {
-        event.stopPropagation();
-        const dropdown = document.getElementById('lang-dropdown');
-        const btn = document.getElementById('lang-globe');
-        if (!dropdown || !btn) return;
-
-        const isOpen = dropdown.classList.toggle('open');
-        btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-
-        // Close on outside click
-        if (isOpen) {
-            setTimeout(() => {
-                document.addEventListener('click', closeLangMenu, { once: true });
-            }, 0);
+    function initLanguageMenu() {
+        const trigger = document.getElementById('lang-globe');
+        const menu = document.getElementById('lang-dropdown');
+        if (!trigger || !menu) return;
+        const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+        trigger.addEventListener('click', toggleLangMenu);
+        trigger.addEventListener('keydown', event => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                setLangMenuOpen(true);
+                items[event.key === 'ArrowDown' ? 0 : items.length - 1].focus();
+            }
+        });
+        menu.addEventListener('keydown', event => {
+            const index = items.indexOf(document.activeElement);
+            let next;
+            switch (event.key) {
+                case 'ArrowDown': next = (index + 1) % items.length; break;
+                case 'ArrowUp': next = (index + items.length - 1) % items.length; break;
+                case 'Home': next = 0; break;
+                case 'End': next = items.length - 1; break;
+                case 'Tab':
+                    if (!event.shiftKey) return;
+                    // Backward Tab lands on the trigger, immediately before the menu.
+                    event.preventDefault();
+                    closeLangMenu();
+                    trigger.focus();
+                    return;
+                case 'Escape':
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closeLangMenu();
+                    trigger.focus();
+                    return;
+                default: return;
+            }
+            event.preventDefault();
+            items[next].focus();
+        });
+        for (const lang of ['zh', 'en']) {
+            document.getElementById('lang-opt-' + lang).addEventListener('click', () => {
+                closeLangMenu();
+                trigger.focus();
+                setGlobalLanguage(lang);
+            });
         }
+        function closeIfOutside(event) {
+            if (menu.classList.contains('open') && !trigger.contains(event.target) && !menu.contains(event.target)) {
+                closeLangMenu();
+            }
+        }
+        document.addEventListener('click', closeIfOutside);
+        document.addEventListener('focusin', closeIfOutside);
+    }
+
+    function setLangMenuOpen(open) {
+        document.getElementById('lang-dropdown').classList.toggle('open', open);
+        document.getElementById('lang-globe').setAttribute('aria-expanded', String(open));
+    }
+
+    function toggleLangMenu() {
+        const menu = document.getElementById('lang-dropdown');
+        if (!menu) return;
+        const open = !menu.classList.contains('open');
+        setLangMenuOpen(open);
+        if (open) menu.querySelectorAll('[role="menuitem"]')[0].focus();
     }
 
     function closeLangMenu() {
-        const dropdown = document.getElementById('lang-dropdown');
-        const btn = document.getElementById('lang-globe');
-        if (dropdown) dropdown.classList.remove('open');
-        if (btn) btn.setAttribute('aria-expanded', 'false');
+        if (document.getElementById('lang-dropdown')) setLangMenuOpen(false);
     }
 
     /**
