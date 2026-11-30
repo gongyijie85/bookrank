@@ -73,7 +73,7 @@ for (const locale of ['en', 'zh']) {
     assert.equal(action.attrs.type, 'submit'); assert.equal(action.text.trim(), locale === 'en' ? 'Search' : '搜索');
   });
 
-  test(`rendered mobile CSS keeps its search version and JS refreshes its full-audit version (${locale})`, () => {
+  test(`rendered mobile CSS and JS use the current release versions (${locale})`, () => {
     const result = render('mobile/index.html', homepage, locale);
     const urls = result.nodes.flatMap(node => {
       const value = node.tag === 'link' ? node.attrs.href : node.tag === 'script' ? node.attrs.src : null;
@@ -84,7 +84,7 @@ for (const locale of ['en', 'zh']) {
     assert.equal(urls.length, 2);
     const expectedVersions = new Map([
       ['/static/mobile/css/mobile.css', 'awards-neutral-20261009'],
-      ['/static/mobile/js/mobile.js', 'audit-followup-20261009'],
+      ['/static/mobile/js/mobile.js', 'keyboard-detail-tabs'],
     ]);
     assert.deepEqual(urls.map(url => url.pathname).sort(), [...expectedVersions.keys()].sort());
     for (const url of urls) assert.equal(url.searchParams.get('v'), expectedVersions.get(url.pathname));

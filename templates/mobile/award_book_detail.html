@@ -74,12 +74,14 @@
 <div class="m-detail-tabs-wrapper"
      data-isbn="{{ book.isbn13 or book.isbn10 or '' }}"
      data-book-id="{{ book.id or '' }}">
-    <div class="m-detail-tabs" role="tablist">
-        <button class="m-tab-btn active" data-tab="description" role="tab" aria-selected="true" type="button">
+    <div class="m-detail-tabs" role="tablist" aria-label="{{ _('书籍信息') }}">
+        <button class="m-tab-btn active" data-tab="description" role="tab" id="tab-description"
+                aria-controls="panel-description" aria-selected="true" type="button">
             {{ _('图书简介') }}
         </button>
         {% if _has_details_tab %}
-        <button class="m-tab-btn" data-tab="details" role="tab" aria-selected="false" type="button">
+        <button class="m-tab-btn" data-tab="details" role="tab" id="tab-details"
+                aria-controls="panel-details" aria-selected="false" tabindex="-1" type="button">
             {{ _('详细信息') }}
         </button>
         {% endif %}
@@ -87,7 +89,8 @@
 
     <div class="m-tab-content">
         <!-- 图书简介 -->
-        <div class="m-tab-panel active" data-panel="description" role="tabpanel">
+        <div class="m-tab-panel active" data-panel="description" role="tabpanel" id="panel-description"
+             aria-labelledby="tab-description" tabindex="0">
             {% set intro = desc or book.details %}
             {% if intro and intro not in PLACEHOLDER_TEXTS %}
             <div class="m-detail-text">
@@ -134,7 +137,8 @@
         <!-- 详细信息：仅在确有实质 details 正文时渲染（与标签按钮同条件），
              面板里只放正文，不再承载书目元数据。 -->
         {% if _has_details_tab %}
-        <div class="m-tab-panel" data-panel="details" role="tabpanel">
+        <div class="m-tab-panel" data-panel="details" role="tabpanel" id="panel-details"
+             aria-labelledby="tab-details" tabindex="0" hidden>
             <div class="m-detail-text m-detail-longtext">
                 {% for para in detail_text.split('\n') if para.strip() %}
                 <p>{{ para.strip() }}</p>

@@ -389,7 +389,7 @@ test('ordinary unmarked cached covers keep their layout and visibility unchanged
     f.load(); assert.equal(f.img.hidden, false); assert.equal(f.img.style.visibility, undefined); assert.equal(f.calls.length, 0);
 });
 
-test('actual mobile awards renders the new neutral-feedback CSS version and retains the existing script version', () => {
+test('actual mobile awards renders the released neutral-feedback CSS and detail tabs script', () => {
     for (const locale of ['zh', 'en']) {
         const rendered = renderAwardList('mobile/awards.html', locale);
         const urls = rendered.nodes.flatMap(node => {
@@ -400,6 +400,6 @@ test('actual mobile awards renders the new neutral-feedback CSS version and reta
         const scripts = urls.filter(url => url.pathname === '/static/mobile/js/mobile.js');
         assert.equal(styles.length, 1); assert.equal(scripts.length, 1);
         assert.equal(styles[0].searchParams.get('v'), 'awards-neutral-20261009');
-        assert.equal(scripts[0].searchParams.get('v'), 'audit-followup-20261009', 'unchanged mobile.js must not be promoted to an invented source version');
+        assert.equal(scripts[0].searchParams.get('v'), 'keyboard-detail-tabs');
     }
 });
