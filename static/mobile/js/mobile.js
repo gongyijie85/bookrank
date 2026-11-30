@@ -350,16 +350,39 @@
             const isActive = btn.getAttribute('data-tab') === tabName;
             btn.classList.toggle('active', isActive);
             btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+            btn.tabIndex = isActive ? 0 : -1;
         });
         wrapper.querySelectorAll('.m-tab-panel').forEach(function (panel) {
-            panel.classList.toggle('active', panel.getAttribute('data-panel') === tabName);
+            const isActive = panel.getAttribute('data-panel') === tabName;
+            panel.classList.toggle('active', isActive);
+            panel.hidden = !isActive;
         });
     }
 
     function initDetailTabs() {
         const wrapper = document.querySelector('.m-detail-tabs-wrapper');
         if (!wrapper) return;
-        wrapper.querySelectorAll('.m-tab-btn').forEach(function (btn) {
+        const tabs = Array.from(wrapper.querySelectorAll('.m-tab-btn'));
+        const list = wrapper.querySelector('.m-detail-tabs');
+        list.addEventListener('focusout', function (event) {
+            if (!list.contains(event.relatedTarget)) {
+                tabs.forEach(tab => { tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1; });
+            }
+        });
+        tabs.forEach(function (btn, index) {
+            btn.addEventListener('keydown', function (event) {
+                let next;
+                switch (event.key) {
+                    case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+                    case 'ArrowRight': next = (index + 1) % tabs.length; break;
+                    case 'Home': next = 0; break;
+                    case 'End': next = tabs.length - 1; break;
+                    default: return;
+                }
+                event.preventDefault();
+                tabs.forEach((tab, i) => { tab.tabIndex = i === next ? 0 : -1; });
+                tabs[next].focus();
+            });
             btn.addEventListener('click', function () {
                 const tabName = btn.getAttribute('data-tab');
                 if (!tabName) return;
