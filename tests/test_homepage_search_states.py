@@ -10,8 +10,11 @@
 避免把实现细节当成契约。
 """
 
+import json
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from bs4 import BeautifulSoup
 
 from app.routes import main as main_routes
@@ -52,7 +55,9 @@ def _get_index(client, **query):
 
 class TestSearchStateRendering:
     def test_empty_state_echoes_query_and_offers_clear(self, client):
-        with patch.object(main_routes, '_search_all_categories', return_value=([], [])):
+        with patch.object(
+            main_routes, '_search_all_categories', return_value=([], {'status': 'empty', 'unavailable_categories': []})
+        ):
             resp = _get_index(client, search='不存在关键词')
         assert resp.status_code == 200
         soup = BeautifulSoup(resp.get_data(as_text=True), 'html.parser')
@@ -68,7 +73,11 @@ class TestSearchStateRendering:
 
     def test_partial_state_warns_but_still_renders_results(self, client):
         books = [_make_book()]
-        with patch.object(main_routes, '_search_all_categories', return_value=(books, ['business-books'])):
+        with patch.object(
+            main_routes,
+            '_search_all_categories',
+            return_value=(books, {'status': 'partial', 'unavailable_categories': ['business-books']}),
+        ):
             resp = _get_index(client, search='测试')
         assert resp.status_code == 200
         soup = BeautifulSoup(resp.get_data(as_text=True), 'html.parser')
@@ -81,7 +90,9 @@ class TestSearchStateRendering:
     def test_failed_state_offers_retry_preserving_query(self, client, app):
         total = len(app.config['CATEGORIES'])
         with patch.object(
-            main_routes, '_search_all_categories', return_value=([], list(app.config['CATEGORIES'].keys()))
+            main_routes,
+            '_search_all_categories',
+            return_value=([], {'status': 'failed', 'unavailable_categories': list(app.config['CATEGORIES'])}),
         ):
             resp = _get_index(client, search='台北')
         assert resp.status_code == 200
@@ -106,6 +117,38 @@ class TestSearchStateRendering:
 
 
 class TestListingHierarchy:
+    @pytest.mark.parametrize('mobile', [False, True])
+    @pytest.mark.parametrize(
+        'isbn13, isbn10, expected',
+        [('978-0-306-40615-7', '014312755X', '9780306406157'), ('bad', '0 143 12755 x', '014312755X'), ('', '', None)],
+    )
+    def test_search_card_and_structured_data_link_to_original_book(self, client, mobile, isbn13, isbn10, expected):
+        book = _make_book(isbn13=isbn13, isbn10=isbn10, source_category='hardcover-nonfiction', source_index=7)
+        path = '/?search=Test&lang=en'
+        with patch.object(
+            main_routes,
+            '_search_all_categories',
+            return_value=([book], {'status': 'ready', 'unavailable_categories': []}),
+        ):
+            response = client.get(path, headers={'User-Agent': 'Mozilla/5.0 (iPhone) Mobile' if mobile else 'Desktop'})
+        assert response.status_code == 200
+        soup = BeautifulSoup(response.data, 'html.parser')
+        card = soup.select_one('a.m-book-card' if mobile else 'a.card-link')
+        item_list = next(
+            data
+            for script in soup.select('script[type="application/ld+json"]')
+            if (data := json.loads(script.string)).get('@type') == 'ItemList'
+        )
+        for link in [card['href'], item_list['itemListElement'][0]['item']['url']]:
+            url = urlsplit(link)
+            assert url.path == '/book/7'
+            query = parse_qs(url.query, keep_blank_values=True)
+            assert query['category'] == ['hardcover-nonfiction']
+            assert query.get('source_isbn') == ([expected] if expected else None)
+        assert parse_qs(urlsplit(card['href']).query)['return_to'] == [path]
+        if mobile:
+            assert card['data-href'] == card['href']
+
     def test_visible_isbn_is_rendered_and_data_isbn_kept(self, client):
         """两条都要成立：可见文本给人看，`data-isbn` 属性给 JS 用。
 
@@ -114,7 +157,11 @@ class TestListingHierarchy:
         别再把它改回去——真要改，先确认用户还要不要这个信息。
         """
         books = [_make_book()]
-        with patch.object(main_routes, '_search_all_categories', return_value=(books, [])):
+        with patch.object(
+            main_routes,
+            '_search_all_categories',
+            return_value=(books, {'status': 'ready', 'unavailable_categories': []}),
+        ):
             resp = _get_index(client, search='测试')
         soup = BeautifulSoup(resp.get_data(as_text=True), 'html.parser')
         card = soup.select_one('#books-grid .card')
@@ -129,14 +176,22 @@ class TestListingHierarchy:
 
 class TestHeaderIdentity:
     def test_no_duplicate_top_quicklink_strip(self, client):
-        with patch.object(main_routes, '_search_all_categories', return_value=([_make_book()], [])):
+        with patch.object(
+            main_routes,
+            '_search_all_categories',
+            return_value=([_make_book()], {'status': 'ready', 'unavailable_categories': []}),
+        ):
             resp = _get_index(client, search='测试')
         html = resp.get_data(as_text=True)
         # 首页不再渲染重复的顶部快速链接条
         assert 'class="charts-sections"' not in html
 
     def test_h1_is_chart_title_in_zh(self, client):
-        with patch.object(main_routes, '_search_all_categories', return_value=([_make_book()], [])):
+        with patch.object(
+            main_routes,
+            '_search_all_categories',
+            return_value=([_make_book()], {'status': 'ready', 'unavailable_categories': []}),
+        ):
             resp = _get_index(client, search='测试', lang='zh')
         soup = BeautifulSoup(resp.get_data(as_text=True), 'html.parser')
         h1 = soup.select_one('.page-title')
@@ -152,7 +207,9 @@ class TestMobileSearchStateParity:
     MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)'
 
     def test_mobile_empty_state_echoes_query_and_offers_clear(self, client):
-        with patch.object(main_routes, '_search_all_categories', return_value=([], [])):
+        with patch.object(
+            main_routes, '_search_all_categories', return_value=([], {'status': 'empty', 'unavailable_categories': []})
+        ):
             resp = client.get('/?search=不存在关键词', headers={'User-Agent': self.MOBILE_UA})
         assert resp.status_code == 200
         soup = BeautifulSoup(resp.get_data(as_text=True), 'html.parser')
@@ -166,7 +223,7 @@ class TestMobileSearchStateParity:
         with patch.object(
             main_routes,
             '_search_all_categories',
-            return_value=([], list(app.config['CATEGORIES'].keys())),
+            return_value=([], {'status': 'failed', 'unavailable_categories': list(app.config['CATEGORIES'])}),
         ):
             resp = client.get('/?search=台北', headers={'User-Agent': self.MOBILE_UA})
         assert resp.status_code == 200

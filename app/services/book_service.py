@@ -3,6 +3,7 @@ import threading
 import weakref
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import UTC
 from pathlib import Path
 from typing import Any, cast
@@ -14,6 +15,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from ..models.book import Book
 from ..models.schemas import BookMetadata, db
 from ..utils.api_helpers import is_placeholder_text, strip_non_substantive_details
+from ..utils.book_filters import ranking_search_matcher
 from ..utils.error_handler import ErrorCategory, log_error
 from ..utils.exceptions import APIException, APIRateLimitException, ExternalAPIError
 from ..utils.space_runtime import is_space_runtime
@@ -24,6 +26,30 @@ from .google_books_client import GoogleBooksClient
 from .nyt_client import NYTApiClient
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class RankingSearchResult:
+    # Keep the source category and position so filtered results still link to the original book.
+    matches: list[tuple[str, int, Book]] = field(default_factory=list)
+    cache_times: dict[str, str | None] = field(default_factory=dict)
+    unavailable: list[str] = field(default_factory=list)
+
+    def coverage(self) -> dict[str, Any]:
+        if not self.cache_times:
+            status = 'failed'
+        elif self.unavailable:
+            status = 'partial'
+        else:
+            status = 'ready' if self.matches else 'empty'
+        return {
+            'status': status,
+            'available_categories': len(self.cache_times),
+            'total_categories': len(self.cache_times) + len(self.unavailable),
+            'unavailable_categories': self.unavailable,
+            'cache_times': self.cache_times,
+            'latest_update': max((time for time in self.cache_times.values() if time), default=None),
+        }
 
 
 class BookService:
@@ -217,6 +243,7 @@ class BookService:
             allow_stale_fallback: API失败时是否允许返回过期缓存
             report_failures: 是否显式上报失败。为 True 且 API 失败且无过期缓存可用时
                 抛异常而非静默返回空列表，便于调用方区分「真的失败」与「成功但空」。
+                禁用过期回退时，还要求远端分类响应完整，允许明确的空榜。
                 默认 False 保持旧调用方行为不变。
             cached_only: 为 True 时只读新鲜缓存；新鲜数据为 None 时再直接读过期缓存。
                 两者均缺失（None）则抛 APIException。空列表 [] 视为成功的空结果。
@@ -229,13 +256,14 @@ class BookService:
 
         if cached_only:
             cached_data = self._cache.get(cache_key)
-            if cached_data is not None:
-                return self._books_from_cache_data(cached_data, category_id)
-            get_stale = getattr(self._cache, 'get_stale', None)
-            stale_data = get_stale(cache_key) if callable(get_stale) else None
-            if stale_data is not None:
-                return self._books_from_cache_data(stale_data, category_id)
-            raise APIException(f'Cache unavailable for category {category_id}')
+            if cached_data is None:
+                cached_data = self._cache.get_stale(cache_key)
+            if not isinstance(cached_data, list):
+                raise APIException(f'Cache unavailable for category {category_id}')
+            books = self._books_from_cache_data(cached_data, category_id)
+            if cached_data and not books:
+                raise APIException(f'No readable cached books for category {category_id}')
+            return books
 
         if is_space_runtime():
             auto_translate = False
@@ -271,8 +299,23 @@ class BookService:
             if isinstance(api_data, dict) and api_data.get('error'):
                 raise APIException(f'NYT API returned error for {category_id}: {api_data["error"]}')
 
+            expected_count = None
+            if report_failures and not allow_stale_fallback:
+                results = api_data.get('results') if isinstance(api_data, dict) else None
+                rows = results.get('books') if isinstance(results, dict) else None
+                if (
+                    not isinstance(rows, list)
+                    or api_data.get('status', 'OK') != 'OK'
+                    or api_data.get('num_results', len(rows)) != len(rows)
+                    or any(not isinstance(row, dict) or not row.get('title') for row in rows)
+                ):
+                    raise APIException(f'Incomplete NYT category response for {category_id}')
+                expected_count = len(rows)
+
             books = self._process_api_response(api_data, category_id)
-            if not books:
+            if expected_count is not None and len(books) != expected_count:
+                raise APIException(f'Incomplete NYT category conversion for {category_id}')
+            if not books and expected_count is None:
                 if allow_stale_fallback:
                     stale_books = self._get_stale_cached_books(cache_key, category_id)
                     if stale_books:
@@ -810,33 +853,27 @@ class BookService:
                 self._translation_thread_active = False
             logger.error('后台翻译线程启动失败，保留队列待重试: %s', type(e).__name__)
 
-    def search_books(self, keyword: str, categories: list[str] | None = None) -> list[Book]:
-        """
-        搜索图书
-
-        Args:
-            keyword: 搜索关键词
-            categories: 要搜索的分类列表，默认为所有分类
-
-        Returns:
-            匹配的图书列表
-        """
-        if not categories:
-            categories = list(self._categories.keys())
-
-        results = []
-        keyword_lower = keyword.lower()
-
-        for category_id in categories:
+    def search_cached_rankings(self, keyword: str, categories: Sequence[str] | None = None) -> RankingSearchResult:
+        """Search locally available rankings, including expired caches and genuinely empty lists."""
+        result = RankingSearchResult()
+        matches = ranking_search_matcher(keyword)
+        for category_id in list(self._categories) if categories is None else categories:
             try:
-                books = self.get_books_by_category(category_id)
-                for book in books:
-                    if keyword_lower in book.title.lower() or keyword_lower in book.author.lower():
-                        results.append(book)
-            except (APIException, APIRateLimitException, ExternalAPIError) as e:
-                logger.error(f'Error searching in category {category_id}: {e}')
+                books = self.get_books_by_category(category_id, cached_only=True)
+            except (APIException, APIRateLimitException, ExternalAPIError, OSError) as exc:
+                logger.info('Ranking cache unavailable for %s: %s', category_id, exc)
+                result.unavailable.append(category_id)
+                continue
+            result.cache_times[category_id] = self.get_cache_time(category_id)
+            for index, book in enumerate(books):
+                if matches(vars(book)):
+                    source_index = book.rank - 1 if book.rank else index
+                    result.matches.append((category_id, source_index, book))
+        return result
 
-        return results
+    def search_books(self, keyword: str, categories: list[str] | None = None) -> list[Book]:
+        """Return matching books for consumers that do not need cache coverage."""
+        return [book for _, _, book in self.search_cached_rankings(keyword, categories or None).matches]
 
     def get_latest_cache_time(self) -> str:
         """获取最新的缓存时间"""

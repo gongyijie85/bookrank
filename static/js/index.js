@@ -418,7 +418,7 @@ async function changeCategory(category) {
     showLoading('加载中...');
 
     try {
-        const response = await fetch(`/api/category-books?category=${encodeURIComponent(category)}`, {
+        const response = await fetch(`/api/category-books?category=${encodeURIComponent(category)}&view=cards`, {
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
         });
 
@@ -666,6 +666,23 @@ function renderCardIsbn(book) {
     return '';
 }
 
+function rankingIsbn(...values) {
+    for (const value of values) {
+        if (typeof value !== 'string') continue;
+        const isbn = value.replace(/[\s-]/g, '').toUpperCase();
+        if (/^(?:97[89]\d{10}|\d{9}[\dX])$/.test(isbn)) return isbn;
+    }
+    return '';
+}
+
+function rankingDetailUrl(index, category, isbn) {
+    const urlLang = new URLSearchParams(window.location.search).get('lang');
+    const lang = [urlLang, window.__APP_LANG__, currentLanguage].find(value => value === 'zh' || value === 'en');
+    const params = new URLSearchParams({ category, lang: lang || 'en', return_to: window.location.pathname + window.location.search });
+    if (isbn) params.set('source_isbn', isbn);
+    return `/book/${encodeURIComponent(index)}?${params}`;
+}
+
 function updateBooksOnPage(books, category, updateTime, updateFrequency, listPublishedDate) {
     const isZh = currentLanguage === 'zh';
     const defaultCover = window.APP_CONFIG.defaultCover;
@@ -700,7 +717,8 @@ function updateBooksOnPage(books, category, updateTime, updateFrequency, listPub
             const rank = Number(book.rank) || index + 1;
             const sourceIndex = book.source_index ?? rank - 1;
             const sourceCategory = book.source_category || category;
-            const detailUrl = `/book/${encodeURIComponent(sourceIndex)}?category=${encodeURIComponent(sourceCategory)}&lang=${encodeURIComponent((function(){var l=new URLSearchParams(window.location.search).get('lang');if(l!=='zh'&&l!=='en')l=(window.__APP_LANG__==='zh'||window.__APP_LANG__==='en')?window.__APP_LANG__:'';if(!l&&typeof currentLanguage==='string'&&(currentLanguage==='zh'||currentLanguage==='en'))l=currentLanguage;return l||'en';})())}&return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+            const sourceIsbn = rankingIsbn(book.isbn13, book.isbn10);
+            const detailUrl = rankingDetailUrl(sourceIndex, sourceCategory, sourceIsbn);
             const cover = book.cover && book.cover !== defaultCover
                 ? book.cover
                 : (book._original_cover || defaultCover);
@@ -714,12 +732,12 @@ function updateBooksOnPage(books, category, updateTime, updateFrequency, listPub
             const originalCover = coverToSrc(book._original_cover);
             return `
             <article class="card card-animate"
-                     data-isbn="${esc(book.isbn13 || book.isbn10 || '')}"
+                     data-isbn="${sourceIsbn}"
                      data-index="${sourceIndex}"
                      data-category="${esc(sourceCategory)}"
                      ${isZh && (!book.title_zh || (book.description && !book.description_zh)) ? 'data-needs-translation="1"' : ''}
                      aria-label="${esc(title)} - ${esc(t('card_rank_aria', lang, { n: rank }))}">
-                <a class="card-link" href="${detailUrl}">
+                <a class="card-link" href="${esc(detailUrl)}">
                 <div class="card-image">
                     <div class="cover-frame">
                         <img src="${esc(coverToSrc(cover) || defaultCover)}"
@@ -862,7 +880,7 @@ function handleCardClick(e) {
     if (!card) return;
     const index = card.getAttribute('data-index');
     const category = card.getAttribute('data-category') || window.currentCategory || window.APP_CONFIG.currentCategory;
-    window.location.href = `/book/${encodeURIComponent(index)}?category=${encodeURIComponent(category)}&lang=${encodeURIComponent((function(){var l=new URLSearchParams(window.location.search).get('lang');if(l!=='zh'&&l!=='en')l=(window.__APP_LANG__==='zh'||window.__APP_LANG__==='en')?window.__APP_LANG__:'';if(!l&&typeof currentLanguage==='string'&&(currentLanguage==='zh'||currentLanguage==='en'))l=currentLanguage;return l||'en';})())}&return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+    window.location.href = rankingDetailUrl(index, category, rankingIsbn(card.getAttribute('data-isbn')));
 }
 
 if (booksGrid) booksGrid.addEventListener('click', handleCardClick);
@@ -918,6 +936,12 @@ if (searchSuggestions) {
 window.addEventListener('languagechange', function(e) {
     var lang = e.detail.language;
     currentLanguage = lang;
+    const discoveryLink = document.getElementById('home-overlooked-link');
+    if (discoveryLink) {
+        const url = new URL(discoveryLink.href);
+        url.searchParams.set('lang', lang);
+        discoveryLink.href = url.href;
+    }
 
     if (typeof applyPageTranslation === 'function') {
         applyPageTranslation(lang);

@@ -129,10 +129,12 @@ test('category rerender leaves already-local cover paths unwrapped', () => {
 test('card navigation uses source category and leaves native links alone', () => {
     const { context } = renderer('books-grid');
     context.window.location.search = '?lang=en&view=compact&search=rain&page=3';
-    const card = { getAttribute: key => key === 'data-index' ? '7' : 'hardcover-nonfiction' };
+    const attributes = { 'data-index': '7', 'data-category': 'hardcover-nonfiction', 'data-isbn': '014312755X' };
+    const card = { getAttribute: key => attributes[key] };
     context.handleCardClick({ target: { closest: selector => selector.startsWith('.card[') ? card : null } });
     const target = new URL(context.window.location.href, 'https://bookrank.test');
     assert.equal(target.pathname, '/book/7');
+    assert.equal(target.searchParams.get('source_isbn'), '014312755X');
     assert.equal(target.searchParams.get('category'), 'hardcover-nonfiction');
     assert.equal(target.searchParams.get('return_to'), '/?lang=en&view=compact&search=rain&page=3');
     context.window.location.href = '';
@@ -469,6 +471,18 @@ function renderedDetailUrl(container) {
     assert.ok(link, 'the actual dynamic card must contain its native detail link');
     return new URL(link[1].replaceAll('&amp;', '&'), 'https://bookrank.example');
 }
+
+test('dynamic card links select the first valid source ISBN, with positional fallback', () => {
+    const { context, container } = renderer('books-grid');
+    for (const [isbn13, isbn10, expected] of [
+        ['978-0-306-40615-7', '014312755X', '9780306406157'],
+        ['bad', '0 143 12755 x', '014312755X'],
+        ['', 'bad', null],
+    ]) {
+        context.updateBooksOnPage([isbnBook({ isbn13, isbn10 })], 'hardcover-fiction', null);
+        assert.equal(renderedDetailUrl(container).searchParams.get('source_isbn'), expected);
+    }
+});
 
 for (const mode of ['cache', 'fetch']) {
     for (const search of ['?lang=en&view=compact', '?category=hardcover-fiction&lang=en&view=compact&search=rain&page=3']) {

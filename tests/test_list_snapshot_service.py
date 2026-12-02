@@ -1,10 +1,14 @@
 """榜单快照落库测试：快照行的字段完整性 + save_week_snapshot 的幂等写入"""
 
+import json
 from datetime import date
 from typing import Any
+from unittest.mock import Mock
+
+import pytest
 
 from app.models.book import Book
-from app.models.schemas import ListSnapshot
+from app.models.schemas import ListSnapshot, WeeklyReport
 from app.services.list_snapshot_service import save_week_snapshot
 from app.services.weekly_report_service import WeeklyReportService
 
@@ -162,3 +166,50 @@ class TestSaveWeekSnapshot:
 
             assert ListSnapshot.query.filter_by(week_start=date(2026, 8, 31)).count() == 1
             assert ListSnapshot.query.filter_by(week_start=WEEK_START).count() == 1
+
+
+@pytest.mark.parametrize('failure', ['upstream', 'bad_book'])
+def test_partial_rerun_replaces_only_completed_category(app, db, monkeypatch, failure):
+    monkeypatch.setitem(app.config, 'CATEGORIES', {'hardcover-fiction': '小说', 'business-books': '商业'})
+    source = Mock()
+    service = WeeklyReportService(source)
+    source.get_books_by_category.side_effect = [[_book(title='First A')], [_book(title='First B')]]
+    original_report = service.generate_report(WEEK_START, WEEK_END).to_dict()
+    original_b = ListSnapshot.query.filter_by(category_id='business-books').one().to_dict()
+
+    failed_b = RuntimeError('upstream unavailable') if failure == 'upstream' else [_book(), _book(weeks_on_list=None)]
+    source.get_books_by_category.side_effect = [[_book(id='other', title='Second A')], failed_b]
+    report = service.generate_report(WEEK_START, WEEK_END, force_regenerate=True)
+
+    assert report.to_dict() == original_report
+    db.session.remove()
+    assert ListSnapshot.query.filter_by(category_id='hardcover-fiction').one().title == 'Second A'
+    assert ListSnapshot.query.filter_by(category_id='business-books').one().to_dict() == original_b
+    assert WeeklyReport.query.one().to_dict() == original_report
+
+
+def test_empty_category_clears_its_snapshot_even_if_other_category_fails(app, db, monkeypatch):
+    monkeypatch.setitem(app.config, 'CATEGORIES', {'hardcover-fiction': '小说', 'business-books': '商业'})
+    source = Mock()
+    service = WeeklyReportService(source)
+    source.get_books_by_category.side_effect = [[_book()], [_book()]]
+    service.generate_report(WEEK_START, WEEK_END)
+    original_b = ListSnapshot.query.filter_by(category_id='business-books').one().to_dict()
+    source.get_books_by_category.side_effect = [[], RuntimeError('upstream unavailable')]
+
+    service.generate_report(WEEK_START, WEEK_END, force_regenerate=True)
+
+    assert ListSnapshot.query.filter_by(category_id='hardcover-fiction').count() == 0
+    assert ListSnapshot.query.one().to_dict() == original_b
+
+
+def test_first_partial_collection_uses_only_completed_categories(app, db, monkeypatch):
+    monkeypatch.setitem(app.config, 'CATEGORIES', {'hardcover-fiction': '小说', 'business-books': '商业'})
+    source = Mock()
+    source.get_books_by_category.side_effect = [[_book()], [_book(), _book(weeks_on_list=None)]]
+
+    report = WeeklyReportService(source).generate_report(WEEK_START, WEEK_END)
+
+    assert report is not None
+    assert json.loads(report.content)['total_books'] == 1
+    assert ListSnapshot.query.one().category_id == 'hardcover-fiction'

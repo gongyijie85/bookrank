@@ -203,7 +203,7 @@
     <ul class="overlooked-grid">
         {% for entry in overlooked_entries %}
         <li class="overlooked-card">
-            <a class="overlooked-link" href="{{ url_for('main.award_book_detail', book_id=entry.id, lang=get_locale(), return_to=request.full_path) }}">
+            <a class="overlooked-link" href="{{ url_for('main.award_book_detail', book_id=entry.id, lang=get_locale(), return_to=request.full_path, via='home-overlooked' if request.args.get('via') == 'home-overlooked' else none) }}">
                 {% set main_title = entry.title if _locale != 'zh' else (entry.title_zh or entry.title) %}
                 {% set sub_title = entry.title if _locale == 'zh' and entry.title_zh else '' %}
                 <img class="overlooked-cover"

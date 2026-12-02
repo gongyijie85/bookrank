@@ -114,19 +114,19 @@ class TestRankingsCachedRequest:
         service._google_client.fetch_book_details.assert_not_called()
         assert context['rankings_nyt_unavailable_count'] == (1 if cache_state == 'missing' else 0)
 
-    def test_search_all_categories_preserves_default_network_behavior(self, app, cached_ranking_service):
+    def test_search_uses_only_existing_cache_on_missing_categories(self, app, cached_ranking_service):
         service, rows = cached_ranking_service
         rows.clear()
         with (
             patch.object(service, 'get_books_by_category', wraps=service.get_books_by_category) as get_books,
             app.test_request_context('/?search=rain'),
         ):
-            _books, unavailable = main._search_all_categories('rain', app.config['CATEGORIES'])
+            _books, coverage = main._search_all_categories('rain', app.config['CATEGORIES'])
 
         assert get_books.call_count == len(app.config['CATEGORIES'])
-        assert all(not call.kwargs.get('cached_only', False) for call in get_books.call_args_list)
-        assert service._nyt_client.fetch_books.call_count == len(app.config['CATEGORIES'])
-        assert unavailable == list(app.config['CATEGORIES'])
+        assert all(call.kwargs.get('cached_only') for call in get_books.call_args_list)
+        service._nyt_client.fetch_books.assert_not_called()
+        assert coverage['unavailable_categories'] == list(app.config['CATEGORIES'])
 
 
 def _book(title: str, author: str, **overrides):

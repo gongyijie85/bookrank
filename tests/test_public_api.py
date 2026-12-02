@@ -4,6 +4,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 from app.models.new_book import Publisher
+from app.services.book_service import RankingSearchResult
 
 
 class TestApiInfo:
@@ -60,7 +61,7 @@ class TestSearchBestsellers:
 
     def test_with_mock_service(self, client, app):
         mock_service = MagicMock()
-        mock_service.search_books.return_value = []
+        mock_service.search_cached_rankings.return_value = RankingSearchResult(cache_times={'hardcover-fiction': None})
 
         with app.app_context():
             app.extensions['book_service'] = mock_service

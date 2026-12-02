@@ -31,6 +31,7 @@ class Book:
     description_zh: str | None = None
     details_zh: str | None = None
     _original_cover: str = ''
+    author_zh: str | None = None
 
     def to_dict(self) -> dict:
         from ..utils import quick_clean_translation

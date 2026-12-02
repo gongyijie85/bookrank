@@ -3,6 +3,39 @@ from typing import Any
 
 _NO_PREVIOUS_RANK = {'', '0', 'none', '无'}
 
+_CARD_FIELDS = {
+    'isbn13',
+    'isbn10',
+    'title',
+    'title_zh',
+    'author',
+    'author_zh',
+    'publisher',
+    'cover',
+    '_original_cover',
+    'description',
+    'description_zh',
+    'description_excerpt',
+    'description_excerpt_zh',
+    'category_id',
+    'category_name',
+    'list_name',
+    'source_category',
+    'source_index',
+    'rank',
+    'previous_rank',
+    'rank_last_week',
+    'weeks_on_list',
+    'is_new',
+    'is_returning',
+    'published_date',
+}
+
+
+def ranking_cards(books: list[dict]) -> list[dict]:
+    """Select the fields used when redrawing ranking cards in the browser."""
+    return [{key: value for key, value in book.items() if key in _CARD_FIELDS} for book in books]
+
 
 @dataclass(frozen=True)
 class ListingStatus:

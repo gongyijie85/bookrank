@@ -13,7 +13,9 @@
     "@type": "ItemList",
     "itemListElement": [
         {% for book in books %}
-        {% set source_index = (book.rank or loop.index) - 1 %}
+        {% set source_index = book.source_index if book.source_index is defined else (book.rank or loop.index) - 1 %}
+        {% set detail_category = book.source_category if book.source_category is defined else current_category %}
+        {% set source_isbn = book.isbn13|source_isbn(book.isbn10) %}
         {
             "@type": "ListItem",
             "position": {{ loop.index }},
@@ -24,8 +26,8 @@
                     "@type": "Person",
                     "name": {{ (book.author or _('未知作者')) | tojson }}
                 },
-                "url": {{ url_for('main.book_detail', book_index=source_index, category=current_category, _external=True) | tojson }}{% if book.isbn13 %},
-                "isbn": {{ book.isbn13 | tojson }}{% endif %}{% if book.cover %},
+                "url": {{ url_for('main.book_detail', book_index=source_index, category=detail_category, source_isbn=source_isbn, _external=True) | tojson }}{% if source_isbn %},
+                "isbn": {{ source_isbn | tojson }}{% endif %}{% if book.cover %},
                 "image": {{ book.cover | tojson }}{% endif %}
             }
         }{% if not loop.last %},{% endif %}
@@ -79,6 +81,7 @@
 
 <!-- 榜单信息 -->
 <div class="m-list-info">
+    <a class="m-btn m-btn-outline" href="{{ url_for('main.rankings', tab='overlooked', lang=_locale, via='home-overlooked') }}">{{ _('遗珠榜') }}</a>
     {% if update_time %}{{ _('更新于') }} {{ update_time }} · {% endif %}{{ books|length }} {{ _('本') }}
     {% if is_cached %}<span class="m-cache-badge">{{ _('缓存') }}</span>{% endif %}
     {% if update_frequency == 'monthly' %}
@@ -95,6 +98,7 @@
 </div>
 
 {# 搜索 / 加载状态条（与桌面端同构）：empty 回显查询词并提供清除；partial 警告+可用结果；failed 重试。 #}
+{% include '_ranking_search_coverage.html' %}
 {% if search_status == 'empty' %}
 <section class="m-search-state" role="status" aria-live="polite">
     <p class="m-search-state-text" data-i18n="search_no_results" data-i18n-params-query="{{ search_query }}">{{ _('未找到匹配「%(query)s」的图书', query=search_query) }}</p>
@@ -134,9 +138,10 @@
     {% set detail_category = book.source_category if book.source_category is defined else current_category %}
     {% set previous_rank = book.previous_rank or 0 %}
     {% set rank_change = previous_rank - current_rank if previous_rank else 0 %}
-    <a href="{{ url_for('main.book_detail', book_index=source_index, category=detail_category, lang=get_locale(), return_to=request.full_path) }}"
-       class="m-card m-book-card" data-href="{{ url_for('main.book_detail', book_index=source_index, category=detail_category, lang=get_locale(), return_to=request.full_path) }}"
-       data-isbn="{{ book.isbn13 or book.isbn10 or '' }}"
+    {% set source_isbn = book.isbn13|source_isbn(book.isbn10) %}
+    {% set detail_url = url_for('main.book_detail', book_index=source_index, category=detail_category, source_isbn=source_isbn, lang=get_locale(), return_to=request.full_path) %}
+    <a href="{{ detail_url }}" class="m-card m-book-card" data-href="{{ detail_url }}"
+       data-isbn="{{ source_isbn or '' }}"
        {% if _locale == 'zh' and (not book.title_zh or (book.description and not book.description_zh)) %}data-needs-translation="1"{% endif %}
        {% if not book.title_zh %}data-needs-title="1"{% endif %}
        {% if book.description and not book.description_zh %}data-needs-description="1"{% endif %}

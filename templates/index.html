@@ -42,6 +42,8 @@
         {% if is_cached %}
         <span class="cache-badge" data-i18n="cache_badge">{{ _('缓存数据') }}</span>
         {% endif %}
+        <a id="home-overlooked-link" href="{{ url_for('main.rankings', tab='overlooked', lang=_locale, via='home-overlooked') }}"
+           data-zh="遗珠榜" data-en="Awarded, Unlisted">{{ _('遗珠榜') }}</a>
     </p>
 </header>
 
@@ -117,6 +119,7 @@
    data_load_failed 为单分类抓取失败（非搜索），同样提供重试。均在搜索框之下、结果之上。
    带变量文案用完整 gettext 插值（%(...)s 命名占位）配合 data-i18n-params-*，
    语言切换由 translations.js 的 applyPageTranslation 统一按语言重写。 #}
+{% include '_ranking_search_coverage.html' %}
 {% if search_status == 'empty' %}
 <section class="search-state state-empty" role="status" aria-live="polite" data-search-state="empty">
     <svg class="icon" width="20" height="20"><use href="#icon-search"/></svg>
@@ -167,9 +170,11 @@
     {% set current_rank = book.rank or loop.index %}
     {% set source_index = book.source_index if book.source_index is defined else current_rank - 1 %}
     {% set detail_category = book.source_category if book.source_category is defined else current_category %}
-    {% set detail_url = url_for('main.book_detail', book_index=source_index, category=detail_category, lang=get_locale(), return_to=request.full_path) %}
+    {% set source_isbn = book.isbn13|source_isbn(book.isbn10) %}
+    {% set detail_url = url_for('main.book_detail', book_index=source_index, category=detail_category, source_isbn=source_isbn, lang=get_locale(), return_to=request.full_path) %}
     <article class="card card-animate"
-             data-isbn="{{ book.isbn13 or book.isbn10 }}"
+             data-isbn="{{ source_isbn or '' }}"
+             data-category="{{ detail_category }}"
              data-index="{{ source_index }}"
              {% if _locale == 'zh' and (not book.title_zh or (book.description and not book.description_zh)) %}data-needs-translation="1"{% endif %}
              aria-label="{{ book.title_zh or book.title }} - {{ _('第') }}{{ current_rank }}{{ _('名') }}">
@@ -269,7 +274,9 @@
     "@type": "ItemList",
     "itemListElement": [
         {% for book in books %}
-        {% set source_index = (book.rank or loop.index) - 1 %}
+        {% set source_index = book.source_index if book.source_index is defined else (book.rank or loop.index) - 1 %}
+        {% set detail_category = book.source_category if book.source_category is defined else current_category %}
+        {% set source_isbn = book.isbn13|source_isbn(book.isbn10) %}
         {
             "@type": "ListItem",
             "position": {{ loop.index }},
@@ -280,8 +287,8 @@
                     "@type": "Person",
                     "name": {{ (book.author or _('未知作者')) | tojson }}
                 },
-                "url": {{ url_for('main.book_detail', book_index=source_index, category=current_category, _external=True) | tojson }}{% if book.isbn13 %},
-                "isbn": {{ book.isbn13 | tojson }}{% endif %}{% if book.cover %},
+                "url": {{ url_for('main.book_detail', book_index=source_index, category=detail_category, source_isbn=source_isbn, _external=True) | tojson }}{% if source_isbn %},
+                "isbn": {{ source_isbn | tojson }}{% endif %}{% if book.cover %},
                 "image": {{ book.cover | tojson }}{% endif %}
             }
         }{% if not loop.last %},{% endif %}
@@ -377,7 +384,7 @@
   type="application/json" 不会被当作 JS 执行，无 CSP 限制。
 -->
 <script type="application/json" id="initial-books-data">
-{{ books|tojson }}
+{{ books|ranking_cards|tojson }}
 </script>
 <script type="module" src="{{ url_for('static', filename=dist_url('index.js')) }}" nonce="{{ csp_nonce() }}"></script>
 {% endblock %}

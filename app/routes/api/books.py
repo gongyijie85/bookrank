@@ -1,5 +1,4 @@
 import csv
-import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from io import StringIO
@@ -17,6 +16,7 @@ from ...utils.api_helpers import (
     strip_non_substantive_details,
     validate_isbn,
 )
+from ...utils.book_filters import short_search_keyword, valid_search_keyword
 from ...utils.error_handler import ErrorCategory, log_error
 from ...utils.service_helpers import get_service
 from . import api_bp, get_session_id, validate_category
@@ -115,11 +115,11 @@ def search_books():
 
         if not keyword:
             return APIResponse.error('Search keyword is required', 400)
-        if len(keyword) < 2:
+        if short_search_keyword(keyword):
             return APIResponse.error('Keyword must be at least 2 characters', 400)
         if len(keyword) > 100:
             return APIResponse.error('Keyword must be at most 100 characters', 400)
-        if not re.match(r'^[\w\s\-一-鿿]+$', keyword):
+        if not valid_search_keyword(keyword):
             return APIResponse.error('Invalid keyword format', 400)
 
         session_id = get_session_id()
@@ -127,18 +127,17 @@ def search_books():
         if not book_service:
             return APIResponse.error('Service unavailable', 503)
 
-        results = book_service.search_books(keyword)[:50]
-
+        search = book_service.search_cached_rankings(keyword)
+        results = [book.to_dict() for _, _, book in search.matches[:50]]
+        coverage = search.coverage()
         _user_service.save_search_history(session_id, keyword, len(results))
-
-        if results:
-            _user_service.save_viewed_books(session_id, [book.id for book in results[:5]])
 
         return APIResponse.success(
             data={
-                'books': [book.to_dict() for book in results],
+                'books': results,
                 'count': len(results),
-                'latest_update': book_service.get_latest_cache_time(),
+                'latest_update': coverage['latest_update'] or '暂无数据',
+                'coverage': coverage,
             }
         )
 

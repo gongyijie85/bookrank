@@ -1,12 +1,15 @@
 """首页 13 分类 + 跨分类搜索（#66）."""
 
+import json
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
 
 from app.config import Config
 from app.models.book import Book
 from app.routes.main import _ranking_book_data
+from app.services.book_service import BookService
 
 
 def _make_book(**overrides):
@@ -50,7 +53,9 @@ def _mock_book_service(by_category):
     svc.get_books_by_category.side_effect = _get_books
     svc.get_cache_time.return_value = '2024-01-14'
     svc.get_latest_cache_time.return_value = '2024-01-14'
-    svc.search_books.return_value = []
+    svc.search_cached_rankings.side_effect = lambda keyword, categories: BookService.search_cached_rankings(
+        svc, keyword, categories
+    )
     return svc
 
 
@@ -107,6 +112,34 @@ def _mobile_tabs(html: str) -> str:
         return ''
     end = html.find('</section>', start)
     return html[start : end if end > start else None]
+
+
+def test_card_payload_keeps_excerpts_and_full_api_stays_compatible(client):
+    book = _make_book(description='', details='A detailed story. ' * 100, buy_links=[{'url': 'https://example.org'}])
+    svc = _mock_book_service({'business-books': [book]})
+    with patch('app.routes.main.get_service', return_value=svc):
+        home = client.get('/?category=business-books&lang=en', headers={'User-Agent': DESKTOP_UA})
+        cards = client.get('/api/category-books?category=business-books&view=cards').json['data']['books']
+        full = client.get('/api/category-books?category=business-books').json['data']['books'][0]
+    initial = json.loads(BeautifulSoup(home.data, 'html.parser').select_one('#initial-books-data').string)
+    for card in (initial[0], cards[0]):
+        assert not {'details', 'details_zh', 'buy_links'}.intersection(card)
+        assert card['description_excerpt'].startswith('Details excerpt: A detailed story.')
+        assert card['isbn13'] == book.isbn13
+    assert full['details'] == book.details
+    assert full['buy_links'] == book.buy_links
+
+
+def test_home_links_to_existing_overlooked_chart_on_both_layouts(client):
+    with patch('app.routes.main.get_service', return_value=_mock_book_service({})):
+        for ua in (MOBILE_UA, DESKTOP_UA):
+            for lang in ('zh', 'en'):
+                response = client.get('/?lang=' + lang, headers={'User-Agent': ua})
+                link = BeautifulSoup(response.data, 'html.parser').select_one('a[href*="via=home-overlooked"]')
+                assert link is not None
+                url = urlsplit(link['href'])
+                assert url.path == '/rankings'
+                assert parse_qs(url.query) == {'tab': ['overlooked'], 'lang': [lang], 'via': ['home-overlooked']}
 
 
 class TestCategoryConfig:

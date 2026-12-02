@@ -98,7 +98,11 @@ env.filters['is_valid_isbn'] = lambda value: (
     bool(value) and len(str(value).replace('-', '').replace(' ', '')) in (10, 13)
 )
 env.filters['clean_isbn'] = lambda value: str(value).replace('-', '').replace(' ', '')
+env.filters['source_isbn'] = lambda *values: next(
+    (env.filters['clean_isbn'](value).upper() for value in values if env.filters['is_valid_isbn'](value)), None
+)
 env.filters['report_title'] = reports.localize_report_title
+env.filters['ranking_cards'] = importlib.import_module('ux_qa_utils.ranking').ranking_cards
 
 if task.get('actual_display_labels'):
     # Opt in to real display helpers/catalogs without booting external services.
