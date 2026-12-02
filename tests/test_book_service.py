@@ -6,16 +6,18 @@
 
 import json
 import os
+from datetime import date
 from unittest.mock import Mock, patch
 
 import pytest
 from flask import has_app_context
 
 from app.models.book import Book
-from app.models.schemas import BookMetadata, SystemConfig, TranslationCache
+from app.models.schemas import BookMetadata, ListSnapshot, SystemConfig, TranslationCache, WeeklyReport
 from app.services.book_language_pack import BookLanguagePack
 from app.services.book_service import BookService
 from app.services.translation_cache_service import TranslationCacheService
+from app.services.weekly_report_service import WeeklyReportService
 from app.utils.exceptions import APIException
 
 
@@ -927,6 +929,29 @@ class TestBookService:
                 'hardcover-fiction', force_refresh=True, allow_stale_fallback=False, report_failures=True
             )
         book_service._cache.set.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ('rank', 'published'), [(None, '2024-01-14'), (0, '2024-01-14'), (1, None), (1, '2024-02-31')]
+    )
+    def test_incomplete_nyt_ranking_cannot_replace_persisted_week(
+        self, app, db, book_service, monkeypatch, rank, published
+    ):
+        monkeypatch.setitem(app.config, 'CATEGORIES', {'hardcover-fiction': '精装小说'})
+        monkeypatch.setattr(book_service, '_auto_translate_books', lambda books: None)
+        week = date(2024, 1, 8), date(2024, 1, 14)
+        service = WeeklyReportService(book_service)
+        previous = service.generate_report(*week).to_dict()
+        snapshot = ListSnapshot.query.one().to_dict()
+        results = book_service._nyt_client.fetch_books.return_value['results']
+        results['books'] = [{'title': 'Replacement', 'rank': rank}] if rank is not None else [{'title': 'Replacement'}]
+        if published is None:
+            del results['published_date']
+        else:
+            results['published_date'] = published
+        service.generate_report(*week, force_regenerate=True)
+        db.session.remove()
+        assert ListSnapshot.query.one().to_dict() == snapshot
+        assert WeeklyReport.query.one().to_dict() == previous
 
     def test_get_books_by_category_treats_error_payload_as_failure(self, book_service):
         """测试NYT错误缓存不会被当成空榜单写入缓存"""

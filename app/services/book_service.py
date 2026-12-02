@@ -4,7 +4,7 @@ import weakref
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC
+from datetime import UTC, date
 from pathlib import Path
 from typing import Any, cast
 
@@ -26,6 +26,36 @@ from .google_books_client import GoogleBooksClient
 from .nyt_client import NYTApiClient
 
 logger = logging.getLogger(__name__)
+
+
+def _snapshot_book_count(payload: dict, category: str) -> int:
+    """Validate a complete NYT list before it can replace a saved week's ranking."""
+    result = payload.get('results') if isinstance(payload, dict) else None
+    if not isinstance(result, dict):
+        raise APIException(f'Missing NYT category results for {category}')
+    rows = result.get('books')
+    if (
+        not isinstance(rows, list)
+        or payload.get('status', 'OK') != 'OK'
+        or payload.get('num_results', len(rows)) != len(rows)
+    ):
+        raise APIException(f'Incomplete NYT category response for {category}')
+    if not rows:
+        return 0
+
+    published = result.get('published_date')
+    try:
+        if not isinstance(published, str) or date.fromisoformat(published).isoformat() != published:
+            raise ValueError
+    except ValueError as exc:
+        raise APIException(f'Invalid NYT list date for {category}') from exc
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get('title'), str) or not row['title'].strip():
+            raise APIException(f'Missing NYT book title for {category}')
+        rank = row.get('rank')
+        if type(rank) is not int or rank < 1:
+            raise APIException(f'Invalid NYT ranking for {category}')
+    return len(rows)
 
 
 @dataclass
@@ -301,16 +331,7 @@ class BookService:
 
             expected_count = None
             if report_failures and not allow_stale_fallback:
-                results = api_data.get('results') if isinstance(api_data, dict) else None
-                rows = results.get('books') if isinstance(results, dict) else None
-                if (
-                    not isinstance(rows, list)
-                    or api_data.get('status', 'OK') != 'OK'
-                    or api_data.get('num_results', len(rows)) != len(rows)
-                    or any(not isinstance(row, dict) or not row.get('title') for row in rows)
-                ):
-                    raise APIException(f'Incomplete NYT category response for {category_id}')
-                expected_count = len(rows)
+                expected_count = _snapshot_book_count(api_data, category_id)
 
             books = self._process_api_response(api_data, category_id)
             if expected_count is not None and len(books) != expected_count:
