@@ -818,8 +818,8 @@ test('final home real SSR controls switch visible text and accessible names both
   const document = { querySelectorAll(selector) { assert.ok(hooks[selector], 'existing translation selector is modeled explicitly: ' + selector); return elements.filter(node => hooks[selector].every(attr => node.getAttribute(attr) !== null)); }, querySelector: selector => selector === 'title[data-i18n]' ? elements.find(node => node.tagName === 'title' && node.getAttribute('data-i18n') !== null) || null : null };
   const context = vm.createContext({ document, window: {}, Node: { TEXT_NODE: 3 }, localStorage: { getItem: () => 'zh' }, fetch() { throw new Error('language labels must not refetch'); } }); vm.runInContext(source('static/js/translations.js'), context);
   const expected = {
-    en: ['Search all NYT categories: title or author', 'Search', 'Search', 'Reset', 'Reset', 'Clear search', 'Export all NYT categories', 'Export all NYT categories', 'All NYT categories are exported independently of the current search and category filters.', 'Quick Links', 'View international book awards', 'Nobel Prize in Literature, Booker Prize, Pulitzer Prize and more'],
-    zh: ['搜索全部 NYT 分类：书名或作者', '搜索', '搜索', '重置', '重置', '清除搜索', '导出全部 NYT 分类', '导出全部 NYT 分类', '全部 NYT 分类导出独立于当前搜索与分类筛选。', '快速链接', '查看国际图书奖项榜单', '诺贝尔文学奖、布克奖、普利策奖等'],
+    en: ['Search all NYT categories by title, author or ISBN', 'Search', 'Search', 'Reset', 'Reset', 'Clear search', 'Export all NYT categories', 'Export all NYT categories', 'All NYT categories are exported independently of the current search and category filters.', 'Quick Links', 'View international book awards', 'Nobel Prize in Literature, Booker Prize, Pulitzer Prize and more'],
+    zh: ['搜索全部 NYT 分类：书名、作者或 ISBN', '搜索', '搜索', '重置', '重置', '清除搜索', '导出全部 NYT 分类', '导出全部 NYT 分类', '全部 NYT 分类导出独立于当前搜索与分类筛选。', '快速链接', '查看国际图书奖项榜单', '诺贝尔文学奖、布克奖、普利策奖等'],
   };
   for (const lang of ['en', 'zh']) {
     context.applyPageTranslation(lang);

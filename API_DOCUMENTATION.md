@@ -152,21 +152,18 @@ GET /api/public/bestsellers/search?keyword={keyword}
 
 | 参数 | 类型 | 必需 | 说明 |
 |------|------|------|------|
-| keyword | string | 是 | 搜索关键词（至少2个字符）|
+| keyword | string | 是 | 中英文书名、作者或完整 ISBN。支持带空格、横线的 ISBN。关键词最长 100 个字符，单个汉字也可检索。|
 | limit | int | 否 | 返回结果数量（默认20，最大50）|
 
-**响应示例**:
+搜索只读本站已缓存的分类榜，也会使用过期榜单。响应的 `data.books` 按 `limit` 截取，`data.total` 为可读取数据中的匹配总数。用 `data.coverage` 判断返回结果覆盖了哪些分类。
 
-```json
-{
-  "success": true,
-  "data": {
-    "keyword": "king",
-    "books": [...],
-    "total": 5
-  }
-}
-```
+| 字段 | 含义 |
+| --- | --- |
+| `status` | `ready` 表示覆盖完整且有匹配，`empty` 表示覆盖完整且没有匹配，`partial` 表示覆盖不完整，`failed` 表示所有分类都无法读取。 |
+| `available_categories`、`total_categories` | 可读取的分类数与配置的分类总数。 |
+| `unavailable_categories` | 无法读取的分类 ID。 |
+| `incomplete_categories` | 缓存中仅部分条目可读的分类 ID。可读条目仍会参与匹配。 |
+| `cache_times`、`latest_update` | 各可读分类的缓存时间，以及其中最近的更新时间（UTC）。时间未知时为 `null`。 |
 
 ---
 

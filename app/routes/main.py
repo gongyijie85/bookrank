@@ -28,6 +28,7 @@ from werkzeug.utils import secure_filename
 
 from ..data.publishers import PUBLISHERS_DATA
 from ..services.book_detail_service import enrich_book_details, get_saved_book_details, merge_or_translate_book
+from ..services.book_service import RankingSearchResult
 from ..services.publisher_data import canonicalize_category
 from ..utils import ExternalAPIError
 from ..utils.api_helpers import (
@@ -37,20 +38,19 @@ from ..utils.api_helpers import (
     is_placeholder_text,
     quick_clean_translation,
     strip_placeholder,
-    validate_isbn,
 )
 from ..utils.book_filters import (
     filter_books_by_publisher,
-    filter_books_by_search,
     filter_books_by_weeks,
     get_category_update_frequency,
+    normalize_ranking_isbn,
     sort_books,
 )
 from ..utils.book_labels import award_result_kind, category_alias_labels, publisher_labels
 from ..utils.cover_urls import cached_filename_from_path, is_allowed_cover_host
 from ..utils.date_helpers import parse_report_content, validate_date
 from ..utils.error_handler import ErrorCategory, log_error
-from ..utils.ranking import classify_listing
+from ..utils.ranking import classify_listing, ranking_cards
 from ..utils.rate_limiter import get_rate_limiter
 from ..utils.security import is_safe_redirect_url, safe_return_path
 from ..utils.template_resolver import render_adaptive
@@ -173,6 +173,9 @@ def _ranking_book_data(book: Any) -> dict[str, Any]:
     return data
 
 
+main_bp.add_app_template_filter(ranking_cards)
+
+
 def _get_books_for_category(category: str, **kwargs: Any) -> tuple[list, str | None]:
     """获取指定分类的书籍数据（统一入口）"""
     categories = current_app.config['CATEGORIES']
@@ -247,20 +250,18 @@ def _fetch_all_category_books(categories: dict[str, str]) -> dict[str, list[dict
     return books
 
 
-def _search_all_categories(search_query: str, categories: dict[str, str]) -> tuple[list[dict[str, Any]], list[str]]:
-    """跨全部分类抓取并标注来源分类（#66）；返回合并结果与抓取失败的分类列表。
-
-    过滤由调用方的 filter_books_by_search 完成；source_category/source_index 在合并时标注，
-    后续过滤只剔除条目、不改动字典，来源标注得以保留。
-    """
-    merged: list[dict[str, Any]] = []
-    books_by_category, unavailable = _fetch_all_category_books_with_status(categories)
-    for key, books_data in books_by_category.items():
-        for idx, book in enumerate(books_data):
-            book['source_category'] = key
-            book['source_index'] = (book.get('rank') or (idx + 1)) - 1
-            merged.append(book)
-    return merged, unavailable
+def _search_all_categories(search_query: str, categories: dict[str, str]) -> tuple[list[dict[str, Any]], dict]:
+    service = get_service('book_service')
+    search = (
+        service.search_cached_rankings(search_query, list(categories))
+        if service
+        else RankingSearchResult(unavailable=list(categories))
+    )
+    books = [
+        dict(_ranking_book_data(book), source_category=category, source_index=index)
+        for category, index, book in search.matches
+    ]
+    return books, search.coverage()
 
 
 @main_bp.route('/')
@@ -285,13 +286,11 @@ def index():
 
     books_data: list[dict[str, Any]] = []
     update_time: str | None = None
-    search_unavailable_count = 0
+    search_coverage = None
     data_load_failed = False
     if search_query:
         # 跨全部分类搜索（#66）：不再受当前选中分类限制，结果标注来源分类
-        books_data, unavailable = _search_all_categories(search_query, categories)
-        search_unavailable_count = len(unavailable)
-        update_time = None
+        books_data, search_coverage = _search_all_categories(search_query, categories)
     else:
         try:
             books_data, update_time = _get_books_for_category(category, report_failures=True)
@@ -300,22 +299,9 @@ def index():
             data_load_failed = True
             # 降级：用空列表渲染页面，不崩溃
 
-    update_frequency = get_category_update_frequency(category)
-    list_published_date = _get_list_published_date(books_data)
+    update_frequency = None if search_query else get_category_update_frequency(category)
+    list_published_date = None if search_query else _get_list_published_date(books_data)
 
-    if search_query:
-        books_data = filter_books_by_search(books_data, search_query)
-        total_categories = len(categories)
-        if search_unavailable_count == total_categories:
-            search_status = 'failed'
-        elif search_unavailable_count > 0:
-            search_status = 'partial'
-        elif not books_data:
-            search_status = 'empty'
-        else:
-            search_status = 'ready'
-    else:
-        search_status = 'ready'
     if publisher_filter:
         books_data = filter_books_by_publisher(books_data, publisher_filter)
     if weeks_filter:
@@ -354,8 +340,9 @@ def index():
         books=books_data,
         current_category=category,
         search_query=search_query,
-        search_status=search_status,
-        search_unavailable_count=search_unavailable_count,
+        search_status=search_coverage['status'] if search_coverage else 'ready',
+        search_unavailable_count=len(search_coverage['unavailable_categories']) if search_coverage else 0,
+        search_coverage=search_coverage,
         data_load_failed=data_load_failed,
         view_mode=view_mode,
         update_time=update_time,
@@ -1533,30 +1520,26 @@ def award_book_detail(book_id):
         return render_adaptive('error.html', message='书籍不存在', back_url=back_url), 404
 
 
-@main_bp.route('/book/<int:book_index>')
-def book_detail(book_index: int):
-    """书籍详情页（集成 Google Books API 获取详细信息）"""
-    categories = current_app.config['CATEGORIES']
-    default_category = next(iter(categories.keys()))
+@main_bp.app_template_filter('source_isbn')
+def _source_isbn(*values: object) -> str | None:
+    for value in values:
+        if isbn := normalize_ranking_isbn(value):
+            return isbn
+    return None
 
-    category = request.args.get('category', default_category)
-    if category not in categories:
-        category = default_category
 
-    back_url = safe_return_path(request.args.get('return_to'), '/')
-
-    has_source_isbn = 'source_isbn' in request.args
-    source_isbn = ''
-    if has_source_isbn:
-        raw_source_isbn = request.args.get('source_isbn')
-        source_isbn = re.sub(r'[\s-]', '', '' if raw_source_isbn is None else str(raw_source_isbn)).upper()
-        if not validate_isbn(source_isbn):
-            return render_adaptive('error.html', message='书籍不存在', back_url=back_url), 404
+def _resolve_ranked_book(
+    category: str, book_index: int, raw_isbn: str | None, source_id: str | None = None
+) -> tuple[dict[str, Any] | None, int | None, str | None]:
+    """Resolve an ISBN against the ranking and saved metadata, or an old URL by position."""
+    source_isbn = _source_isbn(raw_isbn)
+    if (raw_isbn is not None and source_isbn is None) or (source_id is not None and not source_id.strip()):
+        return None, None, None
 
     books_data: list = []
     ranking_error = None
     try:
-        if has_source_isbn:
+        if source_isbn or source_id:
             books_data, _ = _get_books_for_category(category, cached_only=True, report_failures=True)
         else:
             books_data, _ = _get_books_for_category(category)
@@ -1574,37 +1557,50 @@ def book_detail(book_index: int):
         )
         ranking_error = '书籍暂时无法加载，请稍后再试'
 
-    ranked_index: int | None = book_index
-    if has_source_isbn:
-        ranked_index = None
-        for index, entry in enumerate(books_data or []):
-            normalized_isbns = {
-                re.sub(r'[\s-]', '', raw_isbn).upper()
-                for raw_isbn in (entry.get('isbn13'), entry.get('isbn10'))
-                if isinstance(raw_isbn, str)
-            }
-            if source_isbn in normalized_isbns:
-                ranked_index = index
-                break
+    if source_isbn is None:
+        if source_id is not None:
+            for index, entry in enumerate(books_data):
+                book_id = entry.get('id')
+                if isinstance(book_id, str) and book_id.strip() == source_id:
+                    return entry.copy(), index, None
+            return None, None, ranking_error
+        if 0 <= book_index < len(books_data):
+            return books_data[book_index].copy(), book_index, None
+        return None, None, ranking_error
 
-    book = None
-    if books_data and ranked_index is not None and 0 <= ranked_index < len(books_data):
-        book = books_data[ranked_index].copy()
-        isbn = book.get('isbn13') or book.get('isbn10')
-        if isbn and validate_isbn(isbn):
-            enrich_book_details(book, isbn)
-            merge_or_translate_book(book, isbn)
-    elif source_isbn:
-        try:
-            book = get_saved_book_details(source_isbn)
-        except SQLAlchemyError as exc:
-            log_error(ErrorCategory.DB_QUERY, f'读取图书详情失败 ISBN {source_isbn}: {exc}', exc_info=True)
-            ranking_error = '书籍暂时无法加载，请稍后再试'
+    for index, entry in enumerate(books_data):
+        if source_isbn in (_source_isbn(entry.get('isbn13')), _source_isbn(entry.get('isbn10'))):
+            return entry.copy(), index, None
+    try:
+        return get_saved_book_details(source_isbn), None, ranking_error
+    except SQLAlchemyError as exc:
+        log_error(ErrorCategory.DB_QUERY, f'读取图书详情失败 ISBN {source_isbn}: {exc}', exc_info=True)
+        return None, None, '书籍暂时无法加载，请稍后再试'
+
+
+@main_bp.route('/book/<int:book_index>')
+def book_detail(book_index: int):
+    """书籍详情页（集成 Google Books API 获取详细信息）"""
+    categories = current_app.config['CATEGORIES']
+    default_category = next(iter(categories.keys()))
+    category = request.args.get('category', default_category)
+    if category not in categories:
+        category = default_category
+    back_url = safe_return_path(request.args.get('return_to'), '/')
+    book, ranked_index, ranking_error = _resolve_ranked_book(
+        category, book_index, request.args.get('source_isbn'), request.args.get('source_id')
+    )
 
     if book is None:
         if ranking_error:
             return render_adaptive('error.html', message=ranking_error, back_url=back_url), 500
         return render_adaptive('error.html', message='书籍不存在', back_url=back_url), 404
+
+    if ranked_index is not None:
+        isbn = _source_isbn(book.get('isbn13'), book.get('isbn10'))
+        if isbn:
+            enrich_book_details(book, isbn)
+            merge_or_translate_book(book, isbn)
 
     book['description'] = strip_placeholder(book.get('description'))
     book['details'] = strip_placeholder(book.get('details'))
@@ -1799,12 +1795,14 @@ def book_details_api():
     if book_index is None or not isbn:
         return APIResponse.error('缺少必要参数: book_index 和 isbn', 400)
 
-    books_data, _ = _get_books_for_category(category or '')
-
-    if book_index < 0 or book_index >= len(books_data):
+    if book_index < 0:
+        return APIResponse.error('书籍不存在', 404)
+    book, _, ranking_error = _resolve_ranked_book(category or '', book_index, isbn)
+    if book is None:
+        if ranking_error:
+            return APIResponse.error(ranking_error, 500)
         return APIResponse.error('书籍不存在', 404)
 
-    book = books_data[book_index]
     # 占位串（'No detailed description available.' 等）不是内容：不归一化就会把
     # 「没有详情」当成详情下发给前端。归一化后回退到简介，再回退到空态文案。
     details = strip_placeholder(book.get('details')) or strip_placeholder(book.get('description')) or '暂无详细介绍'
@@ -1842,7 +1840,7 @@ def api_category_books():
 
     return APIResponse.success(
         data={
-            'books': books_data,
+            'books': ranking_cards(books_data) if request.args.get('view') == 'cards' else books_data,
             'category': category,
             'update_time': update_time,
             'update_frequency': get_category_update_frequency(category),

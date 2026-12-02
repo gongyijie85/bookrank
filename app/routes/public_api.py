@@ -1,10 +1,10 @@
-import re
 from datetime import datetime
 
 from flask import Blueprint, abort, current_app, request
 
 from ..services.award_book_service import AwardBookService
 from ..utils.api_helpers import APIResponse, rate_limit, validate_isbn
+from ..utils.book_filters import short_search_keyword, valid_search_keyword
 from ..utils.error_handler import ErrorCategory, log_error
 from ..utils.service_helpers import get_new_book_modules, get_service
 
@@ -84,21 +84,26 @@ def search_bestsellers():
 
         if not keyword:
             return APIResponse.error('Keyword is required', 400, include_timestamp=True)
-        if len(keyword) < 2:
+        if short_search_keyword(keyword):
             return APIResponse.error('Keyword must be at least 2 characters', 400, include_timestamp=True)
         if len(keyword) > 100:
             return APIResponse.error('Keyword must be at most 100 characters', 400, include_timestamp=True)
-        if not re.match(r'^[\w\s\-\u4e00-\u9fff]+$', keyword):
+        if not valid_search_keyword(keyword):
             return APIResponse.error('Invalid keyword format', 400, include_timestamp=True)
 
         limit = min(max(1, request.args.get('limit', 20, type=int)), 50)
         book_service = get_service('book_service')
         if not book_service:
             return APIResponse.error('Service unavailable', 503, include_timestamp=True)
-        results = book_service.search_books(keyword)
+        search = book_service.search_cached_rankings(keyword)
 
         return APIResponse.success(
-            data={'keyword': keyword, 'books': [book.to_dict() for book in results[:limit]], 'total': len(results)},
+            data={
+                'keyword': keyword,
+                'books': [book.to_dict() for _, _, book in search.matches[:limit]],
+                'total': len(search.matches),
+                'coverage': search.coverage(),
+            },
             include_timestamp=True,
         )
 

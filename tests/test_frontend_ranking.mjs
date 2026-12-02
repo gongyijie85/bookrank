@@ -47,6 +47,28 @@ test('category rerender shows translated details excerpt when the NYT summary is
     assert.match(container.innerHTML, /<p class="card-desc">详情摘录：可靠的中文资料。<\/p>/);
 });
 
+test('the desktop ItemList follows the rendered category, language and empty results', () => {
+    const { context, container } = renderer('books-grid');
+    const script = { textContent: '{"itemListElement":[{"position":99}]}' };
+    const original = context.document.getElementById;
+    context.document.getElementById = id => id === 'ranking-item-list' ? script : original(id);
+    context.URL = URL;
+    const href = 'https://example.org/book/0?category=history&source_isbn=9780143127550&lang=en&return_to=%2F';
+    container.querySelectorAll = () => [{ querySelector: () => ({ href }) }];
+    const book = { isbn13: '9780143127550', title: 'Book B', title_zh: '乙书', author: 'Author B', rank: 1 };
+    context.updateBooksOnPage([book], 'history', null);
+    const item = JSON.parse(script.textContent).itemListElement[0].item;
+    assert.equal(item.name, 'Book B');
+    assert.equal(item.isbn, book.isbn13);
+    assert.equal(item.url, 'https://example.org/book/0?category=history&source_isbn=9780143127550');
+    context.window._onlanguagechange({ detail: {language:'zh'} });
+    context.updateBooksOnPage([book], 'history', null);
+    assert.equal(JSON.parse(script.textContent).itemListElement[0].item.name, '乙书');
+    container.querySelectorAll = () => [];
+    context.updateBooksOnPage([], 'history', null);
+    assert.deepEqual(JSON.parse(script.textContent).itemListElement, []);
+});
+
 test('category rerender does not show English text as a Chinese summary', () => {
     const { context, container } = renderer('books-grid', { localStorage: { getItem: () => 'zh' } });
     context.updateBooksOnPage([{
@@ -129,10 +151,12 @@ test('category rerender leaves already-local cover paths unwrapped', () => {
 test('card navigation uses source category and leaves native links alone', () => {
     const { context } = renderer('books-grid');
     context.window.location.search = '?lang=en&view=compact&search=rain&page=3';
-    const card = { getAttribute: key => key === 'data-index' ? '7' : 'hardcover-nonfiction' };
+    const attributes = { 'data-index': '7', 'data-category': 'hardcover-nonfiction', 'data-isbn': '014312755X' };
+    const card = { getAttribute: key => attributes[key] };
     context.handleCardClick({ target: { closest: selector => selector.startsWith('.card[') ? card : null } });
     const target = new URL(context.window.location.href, 'https://bookrank.test');
     assert.equal(target.pathname, '/book/7');
+    assert.equal(target.searchParams.get('source_isbn'), '014312755X');
     assert.equal(target.searchParams.get('category'), 'hardcover-nonfiction');
     assert.equal(target.searchParams.get('return_to'), '/?lang=en&view=compact&search=rain&page=3');
     context.window.location.href = '';
@@ -252,7 +276,7 @@ test('cards without any identifier keep the meta line unchanged', () => {
 });
 
 function suggestionPage({ lang = 'en', query = 'John', history = [], initialBooks = [], windowBooks, deniedStorage = false, urlLang = lang, htmlLang = lang } = {}) {
-    const suggestions = { innerHTML: '', style: {}, addEventListener() {} };
+    const suggestions = { innerHTML: '', style: {}, addEventListener(type, fn) { this[type] = fn; } };
     const search = { value: query };
     const documentElement = { lang: htmlLang === 'zh' ? 'zh-CN' : htmlLang, getAttribute(name) { return name === 'lang' ? this.lang : null; } };
     const context = vm.createContext({
@@ -297,6 +321,44 @@ test('SSR books provide search suggestions before any category AJAX request, lim
     assert.equal([...suggestions.innerHTML.matchAll(/class="suggestion-item"/g)].length, 5);
     assert.match(suggestions.innerHTML, /John 0/);
     assert.doesNotMatch(suggestions.innerHTML, /John 5|John 6/);
+});
+
+test('ranking suggestions match titles, authors and whole ISBNs and submit a searchable value', () => {
+    const book = { title: 'A Journey', title_zh: '一次旅行', author: 'J. K. Lee', author_zh: '李小明',
+        isbn13: '978-0-306-40615-7', isbn10: '0 143 12755 X', description: 'unlisted keyword' };
+    for (const [query, expected] of [
+        ['旅行', '一次旅行'], ['a jour', '一次旅行'], ['J. K.', '一次旅行'], ['小明', '一次旅行'],
+        ['978 0 306 40615 7', '9780306406157'], ['0-143-12755-x', '014312755X'],
+        ['unlisted', null], ['640615', null], ['Journey 一次', null],
+    ]) {
+        const { context, suggestions, search } = suggestionPage({ lang: 'zh', query, initialBooks: [book] });
+        context.localStorage.setItem = () => {};
+        let submitted = null;
+        context.applyFilters = () => { submitted = search.value; };
+        context.renderSearchSuggestions();
+        if (expected === null) {
+            assert.equal(suggestions.style.display, 'none', query);
+            continue;
+        }
+        const selected = /data-search-query="([^"]+)"/.exec(suggestions.innerHTML)?.[1];
+        assert.ok(selected, query);
+        suggestions.click({ target: { closest: selector => selector.includes('suggestion-item')
+            ? { getAttribute: () => selected } : null } });
+        assert.equal(submitted, expected, query);
+    }
+});
+
+test('language rerender keeps the monthly hint hidden for cross-category search results', () => {
+    const { context } = renderer('books-grid', {
+        initialBooks: [isbnBook({ published_date: '2025-12-01' })],
+        appConfig: { currentCategory: 'business-books', monthlyCategories: ['business-books'], searchQuery: 'journey' },
+    });
+    const getElement = context.document.getElementById;
+    const hint = { hidden: true, textContent: '' };
+    context.document.getElementById = id => id === 'monthly-list-hint' ? hint : getElement(id);
+    context.rerenderCurrentBooks('zh');
+    assert.equal(hint.hidden, true);
+    assert.equal(hint.textContent, '');
 });
 
 test('homepage source initializes and renders with denied storage using valid URL or HTML language', () => {
@@ -349,7 +411,7 @@ function browserHistory(context, search) {
     return pushes;
 }
 
-function categoryTitlePage(cachedBooks, lang = 'zh', version = 2) {
+function categoryTitlePage(cachedBooks, lang = 'zh', version = 3) {
     const storage = new Map([['app_language', lang]]);
     for (const [category, books] of Object.entries(cachedBooks)) {
         storage.set('bookrank_category_' + category, JSON.stringify({
@@ -469,6 +531,41 @@ function renderedDetailUrl(container) {
     assert.ok(link, 'the actual dynamic card must contain its native detail link');
     return new URL(link[1].replaceAll('&amp;', '&'), 'https://bookrank.example');
 }
+
+test('language redraw after switching to an empty ranking keeps it empty', async () => {
+    const { context, container } = renderer('books-grid', { initialBooks: [isbnBook()] });
+    browserHistory(context, '?lang=en');
+    context.fetch = async () => ({ ok: true, json: async () => ({ success: true, data: { books: [] } }) });
+    await context.changeCategory('business-books');
+    assert.equal(container.innerHTML, '');
+    context.rerenderCurrentBooks('zh');
+    assert.equal(container.innerHTML, '');
+});
+
+test('dynamic card links select a valid ISBN or stable ID', () => {
+    const { context, container } = renderer('books-grid');
+    for (const [isbn13, isbn10, expected] of [
+        ['978-0-306-40615-7', '014312755X', '9780306406157'],
+        ['bad', '0 143 12755 x', '014312755X'],
+        ['', 'bad', null],
+    ]) {
+        context.updateBooksOnPage([isbnBook({ isbn13, isbn10, id: 'stable-book' })], 'hardcover-fiction', null);
+        const params = renderedDetailUrl(container).searchParams;
+        assert.equal(params.get('source_isbn'), expected);
+        assert.equal(params.get('source_id'), expected ? null : 'stable-book');
+    }
+    context.updateBooksOnPage([isbnBook({ isbn13: '', isbn10: '', id: ' ' })], 'hardcover-fiction', null);
+    assert.doesNotMatch(container.innerHTML, /href="\/book\//);
+    assert.match(container.innerHTML, /aria-disabled="true"/);
+    const attributes = { 'data-index': '4', 'data-category': 'fiction' };
+    const card = { getAttribute: key => attributes[key] };
+    const click = () => context.handleCardClick({ target: { closest: selector => selector.startsWith('.card[') ? card : null } });
+    click();
+    assert.equal(context.window.location.href, '');
+    attributes['data-source-id'] = 'stable-book';
+    click();
+    assert.equal(new URL(context.window.location.href, 'https://bookrank.example').searchParams.get('source_id'), 'stable-book');
+});
 
 for (const mode of ['cache', 'fetch']) {
     for (const search of ['?lang=en&view=compact', '?category=hardcover-fiction&lang=en&view=compact&search=rain&page=3']) {
@@ -811,6 +908,16 @@ test('on-demand translation retains the original title on the visible desktop ca
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(page.cards[0].title.textContent, '第一本');
     assert.equal(page.cards[0].original.textContent, 'FIRST BOOK');
+});
+
+test('Chinese ranking search uses cached translations even after changing language', async () => {
+    const page = translationLifecyclePage();
+    page.context.window.APP_CONFIG.searchQuery = 'writer';
+    page.start();
+    page.setLanguage('en');
+    page.setLanguage('zh');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(page.requests, []);
 });
 
 test('a category change during a pending translation queues the new category without overlap', async () => {

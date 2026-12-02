@@ -5,6 +5,7 @@ import re
 from datetime import UTC
 from io import BytesIO
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from bs4 import BeautifulSoup
@@ -13,6 +14,7 @@ from werkzeug.datastructures import MultiDict
 
 from app.models.book import Book
 from app.routes.main import _load_new_books_data, _parse_new_books_params
+from app.services.book_service import RankingSearchResult
 
 
 def _make_book(**overrides):
@@ -51,7 +53,7 @@ def _mock_book_service(books=None):
     svc.get_books_by_category.return_value = books or []
     svc.get_cache_time.return_value = '2024-01-14'
     svc.get_latest_cache_time.return_value = '2024-01-14'
-    svc.search_books.return_value = []
+    svc.search_cached_rankings.return_value = RankingSearchResult(cache_times={'hardcover-fiction': None})
     return svc
 
 
@@ -1547,7 +1549,9 @@ class TestIndexRoute:
             assert first_card.select_one('.card-title').get_text(strip=True) == 'Long Runner'
             assert first_card.select_one('.card-badge').get_text(strip=True) == '8'
             assert first_card.select_one('a')['href'].startswith('/book/7?')
-            assert item_list['itemListElement'][0]['item']['url'].endswith('/book/7?category=hardcover-fiction')
+            item_url = urlsplit(item_list['itemListElement'][0]['item']['url'])
+            assert item_url.path == '/book/7'
+            assert parse_qs(item_url.query) == {'category': ['hardcover-fiction'], 'source_isbn': ['9780062796200']}
         finally:
             with app.app_context():
                 app.extensions.pop('book_service', None)
@@ -1763,16 +1767,23 @@ class TestRankingsPage:
         finally:
             self._remove_book_service(app)
 
+    @pytest.mark.parametrize('via', ['', 'home-overlooked'])
+    @pytest.mark.parametrize('agent', ['Desktop Chrome', 'iPhone Mobile Safari'])
     @patch('app.services.award_book_service.AwardBookService')
-    def test_overlooked_tab_lists_unlisted_award_winner(self, mock_service_cls, client, app):
+    def test_overlooked_tab_lists_unlisted_award_winner(self, mock_service_cls, client, app, via, agent):
         self._install_book_service(app, [_make_book(title='Some Other Book', author='Someone')])
         mock_service_cls.return_value.get_award_books.return_value = ([_make_award_book()], 1)
         try:
-            response = client.get('/rankings?tab=overlooked&lang=zh')
+            response = client.get(
+                '/rankings', query_string={'tab': 'overlooked', 'lang': 'zh', 'via': via}, headers={'User-Agent': agent}
+            )
             html = response.get_data(as_text=True)
             assert response.status_code == 200
             assert '撒旦探戈' in html
             assert '诺贝尔文学奖' in html
+            link = BeautifulSoup(html, 'html.parser').select_one('a[href^="/award-book/"]')
+            tags = parse_qs(urlsplit(link['href']).query)
+            assert tags.get('via', []) == ([via] if via else [])
         finally:
             self._remove_book_service(app)
 

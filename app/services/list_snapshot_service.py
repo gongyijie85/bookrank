@@ -38,42 +38,62 @@ SNAPSHOT_COLUMNS = (
 )
 
 
-def save_week_snapshot(rows: list[dict[str, Any]], week_start: date, week_end: date) -> int:
-    """按周幂等写入快照：同一周重跑先清后写。返回写入行数。
+def save_week_snapshot(
+    rows: list[dict[str, Any]],
+    week_start: date,
+    week_end: date,
+    *,
+    completed_category_ids: list[str] | None = None,
+    commit: bool = True,
+) -> int:
+    """替换本周指定分类（可含空榜），省略分类时只处理有行的分类。
 
-    快照失败不应阻断周报生成，因此这里吞掉数据库异常并记录日志。
+    commit=False 时由调用方负责提交或回滚，数据库异常直接上抛。
     """
-    if not rows:
-        return 0
-
     try:
-        db.session.query(ListSnapshot).filter(ListSnapshot.week_start == week_start).delete()
-
-        seen: set[tuple[str, str]] = set()
-        entities: list[ListSnapshot] = []
+        by_category: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             category_id = str(row.get('category_id') or '')
-            book_id = str(row.get('book_id') or '')
-            title = str(row.get('title') or '')
-            if not category_id or not book_id or not title:
-                continue
-            key = (category_id, book_id)
-            if key in seen:
-                continue
-            seen.add(key)
-            entities.append(
-                ListSnapshot(
-                    week_start=week_start,
-                    week_end=week_end,
-                    **{column: row.get(column) for column in SNAPSHOT_COLUMNS},
-                )
-            )
+            if category_id:
+                by_category.setdefault(category_id, []).append(row)
 
+        targets = set(by_category if completed_category_ids is None else completed_category_ids)
+        entities: list[ListSnapshot] = []
+        for category_id, category_rows in by_category.items():
+            if category_id not in targets:
+                continue
+            if any(not row.get('book_id') or not row.get('title') for row in category_rows):
+                logger.warning('快照分类 %s 缺少书籍标识或标题，保留上次快照', category_id)
+                targets.remove(category_id)
+                continue
+            seen: set[str] = set()
+            for row in category_rows:
+                book_id = str(row['book_id'])
+                if book_id in seen:
+                    continue
+                seen.add(book_id)
+                entities.append(
+                    ListSnapshot(
+                        week_start=week_start,
+                        week_end=week_end,
+                        **{column: row.get(column) for column in SNAPSHOT_COLUMNS},
+                    )
+                )
+
+        if not targets:
+            return 0
+
+        db.session.query(ListSnapshot).filter(
+            ListSnapshot.week_start == week_start, ListSnapshot.category_id.in_(targets)
+        ).delete()
         db.session.add_all(entities)
-        db.session.commit()
-        logger.info('榜单快照已写入 %s 行（week_start=%s）', len(entities), week_start)
+        if commit:
+            db.session.commit()
+            logger.info('榜单快照已写入 %s 行（week_start=%s）', len(entities), week_start)
         return len(entities)
     except Exception as e:
+        if not commit:
+            raise
         log_error(ErrorCategory.DB_QUERY, f'榜单快照写入失败，已回滚: {e}')
         db.session.rollback()
         return 0

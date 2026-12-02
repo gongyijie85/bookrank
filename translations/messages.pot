@@ -1152,7 +1152,11 @@ msgid "搜索全部 NYT 分类"
 msgstr ""
 
 #: templates/index.html:90 templates/mobile/index.html:62
-msgid "搜索全部 NYT 分类：书名或作者"
+msgid "书名、作者或 ISBN"
+msgstr ""
+
+#: templates/index.html templates/mobile/index.html templates/mobile/search.html
+msgid "搜索全部 NYT 分类：书名、作者或 ISBN"
 msgstr ""
 
 #: templates/index.html:93 templates/index.html:124

@@ -108,6 +108,61 @@ def source_isbn_detail(app, db, monkeypatch):
 
 
 class TestBookDetailSourceISBN:
+    def test_no_isbn_model_id_follows_book_and_then_returns_404(self, source_isbn_detail, monkeypatch):
+        from app.models.book import Book
+        from app.routes import main
+
+        fixture = source_isbn_detail
+        row = Book.from_api_response(
+            {'title': 'No ISBN original', 'author': 'A'}, fixture['category'], '', '', '', {}
+        ).to_dict()
+        monkeypatch.setattr(main, 'render_adaptive', fixture['render'])
+        cache = fixture['cache']
+        cache.get.return_value = [fixture['new_row'], row]
+        url = '/book/0'
+        response = fixture['client'].get(url, query_string={'source_id': row['id'], 'lang': 'en'})
+        assert response.status_code == 200
+        assert BeautifulSoup(response.data, 'html.parser').h1.get_text(strip=True) == row['title']
+        for wrong_id in ('', 'unknown'):
+            assert fixture['client'].get(url, query_string={'source_id': wrong_id}).status_code == 404
+        cache.get.return_value = [fixture['new_row']]
+        assert fixture['client'].get(url, query_string={'source_id': row['id']}).status_code == 404
+        fixture['nyt'].fetch_books.assert_not_called()
+
+    @pytest.mark.parametrize('isbn', ['9780306406157', '0-143-12755-x'])
+    def test_details_api_locates_reordered_book_by_either_isbn(self, source_isbn_detail, isbn):
+        fixture = source_isbn_detail
+        fixture['cache'].get.return_value = [
+            dict(fixture['new_row'], details='New occupant'),
+            dict(fixture['old_row'], details='Selected book'),
+        ]
+        response = fixture['client'].get('/api/book-details', query_string={'book_index': 0, 'isbn': isbn})
+        assert response.status_code == 200
+        assert response.get_json()['data']['details'] == 'Selected book'
+        fixture['nyt'].fetch_books.assert_not_called()
+
+    @pytest.mark.parametrize('isbn', ['9780000000002', 'invalid-isbn'])
+    def test_details_api_never_returns_old_slot_for_unknown_isbn(self, source_isbn_detail, isbn):
+        fixture = source_isbn_detail
+        fixture['cache'].get.return_value = [dict(fixture['new_row'], details='New occupant')]
+        response = fixture['client'].get('/api/book-details', query_string={'book_index': 0, 'isbn': isbn})
+        assert response.status_code == 404
+        assert 'New occupant' not in response.get_data(as_text=True)
+
+    @pytest.mark.parametrize('cache_missing', [False, True])
+    def test_details_api_reads_saved_book_after_delisting(self, source_isbn_detail, db, cache_missing):
+        from app.models.schemas import BookMetadata
+
+        fixture = source_isbn_detail
+        fixture['cache'].get.return_value = None if cache_missing else [fixture['new_row']]
+        fixture['cache'].get_stale.return_value = None
+        db.session.add(BookMetadata(isbn='014312755X', title='Saved book', author='A', details='Saved details'))
+        db.session.commit()
+        response = fixture['client'].get('/api/book-details', query_string={'book_index': 4, 'isbn': '014312755x'})
+        assert response.status_code == 200
+        assert response.get_json()['data']['details'] == 'Saved details'
+        fixture['nyt'].fetch_books.assert_not_called()
+
     @pytest.mark.parametrize(
         'source_isbn',
         [

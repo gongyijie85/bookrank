@@ -422,6 +422,20 @@ class TestCardDescriptionNotTruncated:
         assert book.description_zh == expected_zh
 
 
+def test_desktop_ranking_card_keeps_one_focusable_native_link(client):
+    book = {'title': 'Keyboard Book', 'author': 'A', 'isbn13': '9780306406157', 'rank': 1}
+    with patch('app.routes.main._get_books_for_category', return_value=([book], None)):
+        html = client.get('/?lang=en').get_data(as_text=True)
+    card = BeautifulSoup(html, 'html.parser').select_one('#books-grid .card')
+    link = card.select_one('a.card-link[href]')
+    assert card.select('a[href], button, input, select, textarea, [tabindex]') == [link]
+    assert not card.has_attr('tabindex')
+    assert link.get('tabindex', '0') == '0'
+    css = (CSS_DIR / 'charts.css').read_text(encoding='utf-8')
+    for body in re.findall(r'\.card-link\s*\{([^}]+)\}', css):
+        assert not re.search(r'display:\s*(contents|none)\b', body), 'Chrome需要链接自身有布局盒才能接收键盘焦点'
+
+
 class TestCardDescCssDoesNotClamp:
     """问题一的 CSS 侧：`.card-desc` 不得再钳制行数。"""
 

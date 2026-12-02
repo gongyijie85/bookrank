@@ -1,8 +1,13 @@
+import re
+import unicodedata
+from collections.abc import Callable
 from typing import cast
 
 from flask import current_app
 
+from .api_helpers import quick_clean_translation, validate_isbn
 from .ranking import classify_listing
+from .translation_overrides import apply_translation_overrides
 
 
 def get_category_update_frequency(category_id: str) -> str:
@@ -12,22 +17,42 @@ def get_category_update_frequency(category_id: str) -> str:
 _SEARCH_FIELDS = ('title', 'title_zh', 'author', 'author_zh')
 
 
-def _search_field_text(book: dict, field: str) -> str:
-    """安全地把检索字段归一为小写文本；None / 缺失统一当作空串。"""
-    value = book.get(field)
-    return '' if value is None else str(value).casefold()
+def normalize_ranking_isbn(value: object) -> str | None:
+    if isinstance(value, str) and validate_isbn(value):
+        return re.sub(r'[\s-]', '', value).upper()
+    return None
+
+
+def short_search_keyword(keyword: str) -> bool:
+    # A single Han character can be a complete book title or surname.
+    return len(keyword) == 1 and not unicodedata.name(keyword, '').startswith(('CJK UNIFIED', 'CJK COMPATIBILITY'))
+
+
+def valid_search_keyword(keyword: str) -> bool:
+    """Allow punctuation in names and titles while rejecting markup and control characters."""
+    return all(char.isprintable() and char not in '<>' for char in keyword)
+
+
+def ranking_search_matcher(search_query: str) -> Callable[[dict], bool]:
+    query = search_query.strip().casefold()
+    isbn = normalize_ranking_isbn(query)
+    if isbn:
+        return lambda book: any(normalize_ranking_isbn(book.get(field)) == isbn for field in ('isbn13', 'isbn10'))
+
+    def matches_text(book: dict) -> bool:
+        fields = {field: book.get(field) for field in (*_SEARCH_FIELDS, 'isbn13', 'isbn10')}
+        fields['title_zh'] = quick_clean_translation(fields['title_zh'], 'title')
+        apply_translation_overrides(fields)
+        return any(query in str(fields[field] or '').casefold() for field in _SEARCH_FIELDS)
+
+    return matches_text
 
 
 def filter_books_by_search(books_data: list, search_query: str | None) -> list:
-    if not books_data:
+    if not (search_query or '').strip():
         return books_data
-
-    query = (search_query or '').strip()
-    if not query:
-        return books_data
-
-    search_lower = query.casefold()
-    return [b for b in books_data if any(search_lower in _search_field_text(b, field) for field in _SEARCH_FIELDS)]
+    matches = ranking_search_matcher(search_query or '')
+    return [book for book in books_data if matches(book)]
 
 
 def filter_books_by_publisher(books_data: list, publisher: str) -> list:

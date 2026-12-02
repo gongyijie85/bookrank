@@ -107,7 +107,7 @@
 {% if overlooked_entries %}
 <div class="m-book-list">
     {% for entry in overlooked_entries %}
-    <a href="{{ url_for('main.award_book_detail', book_id=entry.id, lang=get_locale(), return_to=request.full_path) }}" class="m-card m-book-card">
+    <a href="{{ url_for('main.award_book_detail', book_id=entry.id, lang=get_locale(), return_to=request.full_path, via='home-overlooked' if request.args.get('via') == 'home-overlooked' else none) }}" class="m-card m-book-card">
         {% set main_title = entry.title if _locale != 'zh' else (entry.title_zh or entry.title) %}
         <div class="m-book-cover">
             <img src="{{ (entry.cover_local_path or entry.cover_original_url)|cover_src_or_default }}"

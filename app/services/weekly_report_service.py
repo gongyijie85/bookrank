@@ -115,20 +115,20 @@ class WeeklyReportService:
             ).first()
 
             if existing_report and not force_regenerate:
-                logger.info(f'周报已存�? {week_start} �?{week_end}')
+                logger.info(f'周报已存在: {week_start} 至 {week_end}')
                 return cast('WeeklyReport | None', existing_report)
-
-            # 如果是强制重新生成且旧报告存在，先删除
-            if existing_report and force_regenerate:
-                logger.info(f'强制重新生成周报: {week_start} 至 {week_end}')
-                db.session.delete(existing_report)
-                db.session.commit()
 
             # 收集本周数据
             weekly_data = self._collect_weekly_data(week_start, week_end)
 
             # content 只留摘要，完整榜单另存快照表，供排名曲线/年度榜回溯
-            save_week_snapshot(weekly_data.get('snapshot_rows', []), week_start, week_end)
+            completed = weekly_data['completed_category_ids']
+            snapshot_rows = weekly_data['snapshot_rows']
+            if existing_report and (not completed or len(completed) != len(weekly_data['categories'])):
+                # 部分重跑独立提交成功分类，保留上次生成的完整周报。
+                save_week_snapshot(snapshot_rows, week_start, week_end, completed_category_ids=completed)
+                logger.warning('分类采集未全部成功，保留已有周报: %s 至 %s', week_start, week_end)
+                return cast('WeeklyReport', existing_report)
 
             has_books = bool(weekly_data.get('books'))
             if not has_books:
@@ -136,6 +136,8 @@ class WeeklyReportService:
 
             # 分析变化
             analysis = self._analyze_changes(weekly_data)
+            if analysis['total_books'] != len(weekly_data['books']):
+                raise ValueError('周报分析条目数与采集数不符')
 
             # 生成报告标题
             title = f'{format_chinese_date(week_start)}-{format_chinese_date(week_end)} 畅销书周报'
@@ -169,23 +171,20 @@ class WeeklyReportService:
                     if 'title' in book:
                         book['title'] = _format_book_title(book['title'])
 
-            # 创建周报记录
-            report = WeeklyReport(
-                report_date=date.today(),
-                week_start=week_start,
-                week_end=week_end,
-                title=title,
-                summary=summary,
-                content=json.dumps(content, ensure_ascii=False),
-                top_changes=json.dumps(analysis.get('top_changes', []), ensure_ascii=False),
-                featured_books=json.dumps(analysis.get('featured_books', []), ensure_ascii=False),
+            # 完整重跑将快照与已有周报一并提交；首次生成仍可在快照写入失败时发布摘要。
+            save_week_snapshot(
+                snapshot_rows, week_start, week_end, completed_category_ids=completed, commit=existing_report is None
             )
-
-            # 保存到数据库
+            report = existing_report or WeeklyReport(report_date=date.today(), week_start=week_start, week_end=week_end)
+            report.title = title
+            report.summary = summary
+            report.content = json.dumps(content, ensure_ascii=False)
+            report.top_changes = json.dumps(analysis.get('top_changes', []), ensure_ascii=False)
+            report.featured_books = json.dumps(analysis.get('featured_books', []), ensure_ascii=False)
             db.session.add(report)
             db.session.commit()
 
-            return report
+            return cast('WeeklyReport', report)
 
         except Exception as e:
             log_error(ErrorCategory.DB_QUERY, f'生成周报时出错: {e!s}')
@@ -215,7 +214,12 @@ class WeeklyReportService:
             nyt_categories = current_app.config['CATEGORIES']
 
             # 构建周报数据；snapshot_rows 是给快照表的完整条目，books 是周报展示用的摘要
-            weekly_data = {'books': [], 'categories': list(nyt_categories.values()), 'snapshot_rows': []}
+            weekly_data: dict[str, Any] = {
+                'books': [],
+                'categories': list(nyt_categories.values()),
+                'snapshot_rows': [],
+                'completed_category_ids': [],
+            }
 
             # 从每个分类获取书籍数据
             for category_id, category_name in nyt_categories.items():
@@ -224,8 +228,13 @@ class WeeklyReportService:
                         category_id,
                         force_refresh=True,
                         allow_stale_fallback=False,
+                        report_failures=True,
                     )
-                    for _i, book in enumerate(books):
+                    report_books = []
+                    snapshot_rows = []
+                    for book in books:
+                        if not book.id or not book.title:
+                            raise ValueError('缺少书籍标识或标题')
                         # 从NYT API真实数据中获取排名信息
                         # rank_last_week: 上周排名（数字或"无"/"0"表示新上榜）
                         # weeks_on_list: 累计上榜周数（NYT API直接提供）
@@ -252,7 +261,7 @@ class WeeklyReportService:
                         # 保留NYT API提供的累计周数；0 表示未知，不擅自改写为 1。
                         weeks_on_list = max(0, book.weeks_on_list)
 
-                        weekly_data['books'].append(
+                        report_books.append(
                             {
                                 'id': book.isbn13 or book.isbn10,
                                 'title': book.title_zh or book.title,
@@ -268,7 +277,7 @@ class WeeklyReportService:
                                 'original_cover': getattr(book, '_original_cover', '') or '',
                             }
                         )
-                        weekly_data['snapshot_rows'].append(
+                        snapshot_rows.append(
                             self._build_snapshot_row(
                                 book,
                                 category_id=category_id,
@@ -279,21 +288,19 @@ class WeeklyReportService:
                                 is_returning=listing_status.is_returning,
                             )
                         )
+                    weekly_data['books'].extend(report_books)
+                    weekly_data['snapshot_rows'].extend(snapshot_rows)
+                    weekly_data['completed_category_ids'].append(category_id)
                 except Exception as e:
                     log_error(ErrorCategory.API_CALL, f'获取分类 {category_name} 数据时出错: {e!s}')
                     continue
-
-            # 如果没有数据，返回空数据
-            if not weekly_data['books']:
-                logger.info('没有找到实际数据，返回空数据')
-                return {'books': [], 'categories': list(nyt_categories.values()), 'snapshot_rows': []}
 
             return weekly_data
 
         except Exception as e:
             log_error(ErrorCategory.API_CALL, f'收集周报数据时出错: {e!s}')
             # 出错时返回空数据
-            return {'books': [], 'categories': list(current_app.config['CATEGORIES'].values()), 'snapshot_rows': []}
+            return {'books': [], 'categories': [], 'snapshot_rows': [], 'completed_category_ids': []}
 
     @staticmethod
     def _build_snapshot_row(

@@ -9,6 +9,7 @@ from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.models.book import Book
+from app.services.book_service import RankingSearchResult
 
 
 def _make_book(**overrides):
@@ -47,7 +48,7 @@ def _mock_book_service(books=None):
     svc = MagicMock()
     svc.get_books_by_category.return_value = books or []
     svc.get_latest_cache_time.return_value = '2024-01-14'
-    svc.search_books.return_value = []
+    svc.search_cached_rankings.return_value = RankingSearchResult(cache_times={'hardcover-fiction': None})
     return svc
 
 
@@ -192,7 +193,7 @@ class TestSearchBestsellersExtended:
 
     def test_exception_returns_500(self, client, app):
         mock_svc = MagicMock()
-        mock_svc.search_books.side_effect = Exception('crash')
+        mock_svc.search_cached_rankings.side_effect = Exception('crash')
         with app.app_context():
             app.extensions['book_service'] = mock_svc
         try:

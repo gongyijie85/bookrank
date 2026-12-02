@@ -6,16 +6,18 @@
 
 import json
 import os
+from datetime import date
 from unittest.mock import Mock, patch
 
 import pytest
 from flask import has_app_context
 
 from app.models.book import Book
-from app.models.schemas import BookMetadata, SystemConfig, TranslationCache
+from app.models.schemas import BookMetadata, ListSnapshot, SystemConfig, TranslationCache, WeeklyReport
 from app.services.book_language_pack import BookLanguagePack
 from app.services.book_service import BookService
 from app.services.translation_cache_service import TranslationCacheService
+from app.services.weekly_report_service import WeeklyReportService
 from app.utils.exceptions import APIException
 
 
@@ -892,6 +894,65 @@ class TestBookService:
                 allow_stale_fallback=False,
             )
 
+    def test_snapshot_refresh_recognizes_an_explicit_empty_list(self, book_service):
+        book_service._nyt_client.fetch_books.return_value = {'status': 'OK', 'results': {'books': []}}
+        books = book_service.get_books_by_category(
+            'hardcover-fiction', force_refresh=True, allow_stale_fallback=False, report_failures=True
+        )
+
+        assert books == []
+        book_service._cache.get_stale.assert_not_called()
+        assert book_service._cache.set.call_args.args == ('books_hardcover-fiction', [])
+
+    @pytest.mark.parametrize(
+        'payload',
+        [
+            {'results': {}},
+            {'status': 'ERROR', 'results': {'books': []}},
+            {'num_results': 1, 'results': {'books': []}},
+            {'results': {'books': [{'title': 'Valid first row'}, {}]}},
+        ],
+    )
+    def test_snapshot_refresh_rejects_invalid_category_payload(self, book_service, payload):
+        book_service._nyt_client.fetch_books.return_value = payload
+        with pytest.raises(APIException):
+            book_service.get_books_by_category(
+                'hardcover-fiction', force_refresh=True, allow_stale_fallback=False, report_failures=True
+            )
+        book_service._cache.set.assert_not_called()
+
+    def test_snapshot_refresh_rejects_partial_conversion(self, book_service):
+        rows = book_service._nyt_client.fetch_books.return_value['results']['books']
+        rows.append({**rows[0], 'title': 'Malformed', 'buy_links': 123})
+        with pytest.raises(APIException):
+            book_service.get_books_by_category(
+                'hardcover-fiction', force_refresh=True, allow_stale_fallback=False, report_failures=True
+            )
+        book_service._cache.set.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ('rank', 'published'), [(None, '2024-01-14'), (0, '2024-01-14'), (1, None), (1, '2024-02-31')]
+    )
+    def test_incomplete_nyt_ranking_cannot_replace_persisted_week(
+        self, app, db, book_service, monkeypatch, rank, published
+    ):
+        monkeypatch.setitem(app.config, 'CATEGORIES', {'hardcover-fiction': '精装小说'})
+        monkeypatch.setattr(book_service, '_auto_translate_books', lambda books: None)
+        week = date(2024, 1, 8), date(2024, 1, 14)
+        service = WeeklyReportService(book_service)
+        previous = service.generate_report(*week).to_dict()
+        snapshot = ListSnapshot.query.one().to_dict()
+        results = book_service._nyt_client.fetch_books.return_value['results']
+        results['books'] = [{'title': 'Replacement', 'rank': rank}] if rank is not None else [{'title': 'Replacement'}]
+        if published is None:
+            del results['published_date']
+        else:
+            results['published_date'] = published
+        service.generate_report(*week, force_regenerate=True)
+        db.session.remove()
+        assert ListSnapshot.query.one().to_dict() == snapshot
+        assert WeeklyReport.query.one().to_dict() == previous
+
     def test_get_books_by_category_treats_error_payload_as_failure(self, book_service):
         """测试NYT错误缓存不会被当成空榜单写入缓存"""
         cached_books = [
@@ -1090,37 +1151,13 @@ class TestBookService:
         # 验证结果
         assert result is False
 
-    def test_search_books(self, book_service):
-        """测试搜索图书"""
-        # 执行测试
-        with patch.object(book_service, 'get_books_by_category') as mock_get_books:
-            # 模拟返回的图书数据
-            mock_book = Mock()
-            mock_book.title = 'Test Book Title'
-            mock_book.author = 'Test Author'
-            mock_get_books.return_value = [mock_book]
-
-            # 执行搜索
-            results = book_service.search_books('Test')
-
-            # 验证结果
-            assert len(results) == 1
-
-    def test_search_books_no_results(self, book_service):
-        """测试搜索图书无结果的情况"""
-        # 执行测试
-        with patch.object(book_service, 'get_books_by_category') as mock_get_books:
-            # 模拟返回的图书数据
-            mock_book = Mock()
-            mock_book.title = 'Other Book Title'
-            mock_book.author = 'Other Author'
-            mock_get_books.return_value = [mock_book]
-
-            # 执行搜索
-            results = book_service.search_books('Test')
-
-            # 验证结果
-            assert len(results) == 0
+    @pytest.mark.parametrize('query, expected_count', [('Test', 2), ('Absent', 0)])
+    def test_search_books(self, book_service, mock_books_data, query, expected_count):
+        book_service._cache.get.return_value = mock_books_data
+        results = book_service.search_books(query)
+        assert len(results) == expected_count
+        assert all(isinstance(book, Book) for book in results)
+        book_service._nyt_client.fetch_books.assert_not_called()
 
     def test_get_latest_cache_time(self, book_service):
         """测试获取最新缓存时间"""

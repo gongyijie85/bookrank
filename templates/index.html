@@ -42,6 +42,8 @@
         {% if is_cached %}
         <span class="cache-badge" data-i18n="cache_badge">{{ _('缓存数据') }}</span>
         {% endif %}
+        <a id="home-overlooked-link" href="{{ url_for('main.rankings', tab='overlooked', lang=_locale, via='home-overlooked') }}"
+           data-zh="遗珠榜" data-en="Awarded, Unlisted">{{ _('遗珠榜') }}</a>
     </p>
 </header>
 
@@ -84,10 +86,10 @@
                    class="filter-input"
                    id="search-input"
                    name="search"
-                   placeholder="{{ _('搜索书名或作者...') }}"
+                   placeholder="{{ _('书名、作者或 ISBN') }}"
                    data-i18n-placeholder="search_placeholder"
                    value="{{ search_query if search_query else '' }}"
-                   aria-label="{{ _('搜索全部 NYT 分类：书名或作者') }}" data-i18n-aria-label="home_search_all_label"
+                   aria-label="{{ _('搜索全部 NYT 分类：书名、作者或 ISBN') }}" data-i18n-aria-label="home_search_all_label"
                    autocomplete="off">
             <svg class="icon" width="16" height="16"><use href="#icon-search"/></svg>
             <button type="button" class="search-clear-btn" id="search-clear-btn" style="display: none;" aria-label="{{ _('清除搜索') }}" data-i18n-title="search_clear" data-i18n-aria-label="search_clear">
@@ -117,13 +119,14 @@
    data_load_failed 为单分类抓取失败（非搜索），同样提供重试。均在搜索框之下、结果之上。
    带变量文案用完整 gettext 插值（%(...)s 命名占位）配合 data-i18n-params-*，
    语言切换由 translations.js 的 applyPageTranslation 统一按语言重写。 #}
+{% include '_ranking_search_coverage.html' %}
 {% if search_status == 'empty' %}
 <section class="search-state state-empty" role="status" aria-live="polite" data-search-state="empty">
     <svg class="icon" width="20" height="20"><use href="#icon-search"/></svg>
     <p class="search-state-text" data-i18n="search_no_results" data-i18n-params-query="{{ search_query }}">{{ _('未找到匹配「%(query)s」的图书', query=search_query) }}</p>
     <a class="search-state-clear" href="{{ url_for('main.index', category=current_category) }}" data-i18n="search_clear">{{ _('清除搜索') }}</a>
 </section>
-{% elif search_status == 'partial' %}
+{% elif search_status == 'partial' and search_unavailable_count %}
 <section class="search-state state-partial" role="status" aria-live="polite" data-search-state="partial">
     <svg class="icon" width="20" height="20"><use href="#icon-alert-triangle"/></svg>
     <p class="search-state-text" data-i18n="search_partial" data-i18n-params-n="{{ search_unavailable_count }}">{{ _('部分分类暂时不可用，以下为可用结果（%(count)s 个分类未返回）', count=search_unavailable_count) }}</p>
@@ -167,13 +170,17 @@
     {% set current_rank = book.rank or loop.index %}
     {% set source_index = book.source_index if book.source_index is defined else current_rank - 1 %}
     {% set detail_category = book.source_category if book.source_category is defined else current_category %}
-    {% set detail_url = url_for('main.book_detail', book_index=source_index, category=detail_category, lang=get_locale(), return_to=request.full_path) %}
+    {% set source_isbn = book.isbn13|source_isbn(book.isbn10) %}
+    {% set source_id = book.id|trim if not source_isbn and book.id is string else none %}
+    {% set detail_url = url_for('main.book_detail', book_index=source_index, category=detail_category, source_isbn=source_isbn, source_id=source_id, lang=get_locale(), return_to=request.full_path) if source_isbn or source_id else none %}
     <article class="card card-animate"
-             data-isbn="{{ book.isbn13 or book.isbn10 }}"
+             data-isbn="{{ source_isbn or '' }}"
+             {% if source_id %}data-source-id="{{ source_id }}"{% endif %}
+             data-category="{{ detail_category }}"
              data-index="{{ source_index }}"
              {% if _locale == 'zh' and (not book.title_zh or (book.description and not book.description_zh)) %}data-needs-translation="1"{% endif %}
              aria-label="{{ book.title_zh or book.title }} - {{ _('第') }}{{ current_rank }}{{ _('名') }}">
-        <a href="{{ detail_url }}" class="card-link">
+        <a {% if detail_url %}href="{{ detail_url }}"{% else %}role="link" aria-disabled="true"{% endif %} class="card-link">
         <div class="card-image">
             <div class="cover-frame">
                 {% set _cover = book.cover if book.cover and book.cover != '/static/default-cover.png' else '' %}
@@ -244,6 +251,7 @@
             {% else %}
             <p class="card-desc">{% if _locale == 'zh' and book.description %}暂无中文简介{% else %}{{ _('暂无简介') }}{% endif %}</p>
             {% endif %}
+            {% if not detail_url %}<small>{% if _locale == 'zh' %}详情暂不可用{% else %}Details unavailable{% endif %}</small>{% endif %}
         </div>
         </a>
     </article>
@@ -261,27 +269,29 @@
 </section>
 {% endif %}
 
-{% if books %}
 <!-- ItemList 结构化数据：畅销书榜 -->
-<script type="application/ld+json" nonce="{{ csp_nonce() }}">
+<script id="ranking-item-list" type="application/ld+json" nonce="{{ csp_nonce() }}">
 {
     "@context": "https://schema.org",
     "@type": "ItemList",
     "itemListElement": [
         {% for book in books %}
-        {% set source_index = (book.rank or loop.index) - 1 %}
+        {% set source_index = book.source_index if book.source_index is defined else (book.rank or loop.index) - 1 %}
+        {% set detail_category = book.source_category if book.source_category is defined else current_category %}
+        {% set source_isbn = book.isbn13|source_isbn(book.isbn10) %}
+        {% set source_id = book.id|trim if not source_isbn and book.id is string else none %}
         {
             "@type": "ListItem",
             "position": {{ loop.index }},
             "item": {
                 "@type": "Book",
-                "name": {{ (book.title_zh or book.title) | tojson }},
+                "name": {{ (book.title_zh|bilingual(book.title)) | tojson }},
                 "author": {
                     "@type": "Person",
                     "name": {{ (book.author or _('未知作者')) | tojson }}
-                },
-                "url": {{ url_for('main.book_detail', book_index=source_index, category=current_category, _external=True) | tojson }}{% if book.isbn13 %},
-                "isbn": {{ book.isbn13 | tojson }}{% endif %}{% if book.cover %},
+                }{% if source_isbn or source_id %},
+                "url": {{ url_for('main.book_detail', book_index=source_index, category=detail_category, source_isbn=source_isbn, source_id=source_id, _external=True) | tojson }}{% endif %}{% if source_isbn %},
+                "isbn": {{ source_isbn | tojson }}{% endif %}{% if book.cover %},
                 "image": {{ book.cover | tojson }}{% endif %}
             }
         }{% if not loop.last %},{% endif %}
@@ -289,7 +299,6 @@
     ]
 }
 </script>
-{% endif %}
 
 <nav class="quick-link-section" aria-label="{{ _('快速链接') }}" data-i18n-aria-label="quick_links">
     <a href="{{ url_for('main.awards') }}" class="quick-link-card">
@@ -377,7 +386,7 @@
   type="application/json" 不会被当作 JS 执行，无 CSP 限制。
 -->
 <script type="application/json" id="initial-books-data">
-{{ books|tojson }}
+{{ books|ranking_cards|tojson }}
 </script>
 <script type="module" src="{{ url_for('static', filename=dist_url('index.js')) }}" nonce="{{ csp_nonce() }}"></script>
 {% endblock %}

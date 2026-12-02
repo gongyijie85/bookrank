@@ -9,7 +9,7 @@ from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.models.book import Book
-from app.models.schemas import WeeklyReport
+from app.models.schemas import ListSnapshot, WeeklyReport
 from app.services.weekly_report_service import (
     WeeklyReportService,
     _clean_double_brackets,
@@ -190,13 +190,14 @@ class TestGetTranslationService:
 
 
 class TestGenerateReportForceRegenerate:
-    def test_force_regenerate_deletes_existing(self, app, db):
+    def test_successful_regeneration_updates_existing(self, app, db, monkeypatch):
+        monkeypatch.setitem(app.config, 'CATEGORIES', {'hardcover-fiction': '小说'})
         with app.app_context():
             week_start = date(2026, 1, 5)
             week_end = date(2026, 1, 11)
 
             existing = WeeklyReport(
-                report_date=date.today(),
+                report_date=date(2026, 1, 12),
                 week_start=week_start,
                 week_end=week_end,
                 title='旧周报',
@@ -204,17 +205,57 @@ class TestGenerateReportForceRegenerate:
                 content='{}',
                 top_changes='[]',
                 featured_books='[]',
+                view_count=12,
             )
             db.session.add(existing)
             db.session.commit()
 
             mock_bs = MagicMock()
             service = WeeklyReportService(mock_bs)
-            mock_bs.get_books_by_category.return_value = []
+            mock_bs.get_books_by_category.return_value = _make_mock_books(2)
 
             report = service.generate_report(week_start, week_end, force_regenerate=True)
             assert report is not None
             assert report.title != '旧周报'
+            assert service.get_report_by_date(date(2026, 1, 12)).id == existing.id
+            assert report.id == existing.id
+            assert report.view_count == 12
+            db.session.remove()
+            assert json.loads(WeeklyReport.query.one().content)['total_books'] == 2
+            assert ListSnapshot.query.count() == 2
+
+    @pytest.mark.parametrize('failure', ['analysis', 'snapshot_write', 'report_write'])
+    def test_failed_regeneration_preserves_existing_report(self, app, db, monkeypatch, failure):
+        week_start, week_end = date(2026, 1, 5), date(2026, 1, 11)
+        monkeypatch.setitem(app.config, 'CATEGORIES', {'hardcover-fiction': '小说'})
+        mock_bs = MagicMock()
+        mock_bs.get_books_by_category.return_value = _make_mock_books(1)
+        service = WeeklyReportService(mock_bs)
+        original = service.generate_report(week_start, week_end).to_dict()
+        original_snapshot = ListSnapshot.query.one().to_dict()
+        mock_bs.get_books_by_category.return_value = _make_mock_books(2)
+
+        def fail_write(conn, cursor, statement, parameters, context, executemany):
+            table = 'LIST_SNAPSHOTS' if failure == 'snapshot_write' else 'WEEKLY_REPORTS'
+            if statement.upper().startswith((f'INSERT INTO {table}', f'UPDATE {table}')):
+                raise SQLAlchemyError('write failed')
+
+        if failure == 'analysis':
+            monkeypatch.setattr(
+                service, '_generate_recommendation_reason', MagicMock(side_effect=ValueError('bad data'))
+            )
+        else:
+            event.listen(db.engine, 'before_cursor_execute', fail_write)
+        try:
+            report = service.generate_report(week_start, week_end, force_regenerate=True)
+        finally:
+            if failure != 'analysis':
+                event.remove(db.engine, 'before_cursor_execute', fail_write)
+
+        assert report and report.to_dict() == original
+        db.session.remove()
+        assert WeeklyReport.query.one().to_dict() == original
+        assert [row.to_dict() for row in ListSnapshot.query.all()] == [original_snapshot]
 
     def test_generate_report_exception_returns_existing(self, app, db):
         with app.app_context():
@@ -276,7 +317,7 @@ class TestCollectWeeklyDataEdgeCases:
             called_category_ids = {call.args[0] for call in mock_bs.get_books_by_category.call_args_list}
             assert called_category_ids == expected_category_ids
             assert all(
-                call.kwargs == {'force_refresh': True, 'allow_stale_fallback': False}
+                call.kwargs == {'force_refresh': True, 'allow_stale_fallback': False, 'report_failures': True}
                 for call in mock_bs.get_books_by_category.call_args_list
             )
 

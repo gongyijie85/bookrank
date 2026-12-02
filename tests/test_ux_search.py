@@ -83,44 +83,18 @@ class TestFilterBooksBySearch:
 # --------------------------------------------------------- 来源标注与翻译开关
 
 
-def _make_book(title, author, rank=None):
-    book = {'title': title, 'author': author}
-    if rank is not None:
-        book['rank'] = rank
-    return book
-
-
-class TestSearchAllCategories:
-    def test_source_category_and_index_preserved_with_rank(self):
-        by_cat = {
-            'hardcover-fiction': [_make_book('A', 'X', rank=3)],
-            'business-books': [_make_book('B', 'Y', rank=1)],
-        }
-        with patch.object(main_routes, '_fetch_all_category_books_with_status', return_value=(by_cat, [])):
-            merged, unavailable = main_routes._search_all_categories('q', {})
-        assert unavailable == []
-        assert len(merged) == 2
-        assert merged[0]['source_category'] == 'hardcover-fiction'
-        assert merged[0]['source_index'] == 2  # rank 3 -> index 2
-        assert merged[1]['source_category'] == 'business-books'
-        assert merged[1]['source_index'] == 0  # rank 1 -> index 0
-
-    def test_source_index_falls_back_to_position_when_rank_missing(self):
-        by_cat = {'hardcover-fiction': [_make_book('A', 'X'), _make_book('B', 'Y')]}
-        with patch.object(main_routes, '_fetch_all_category_books_with_status', return_value=(by_cat, [])):
-            merged, _ = main_routes._search_all_categories('q', {})
-        assert merged[0]['source_index'] == 0
-        assert merged[1]['source_index'] == 1
-
-    def test_does_not_annotate_unavailable_categories(self):
-        by_cat = {'hardcover-fiction': [_make_book('A', 'X', rank=1)]}
-        with patch.object(
-            main_routes, '_fetch_all_category_books_with_status', return_value=(by_cat, ['business-books'])
-        ):
-            merged, unavailable = main_routes._search_all_categories('q', {})
-        assert unavailable == ['business-books']
-        assert len(merged) == 1
-        assert merged[0]['source_category'] == 'hardcover-fiction'
+def test_source_position_survives_search_when_rank_is_missing(mock_books_data):
+    service = _build_book_service(Mock())
+    service._cache.get.return_value = [
+        dict(mock_books_data[0], rank=0, title='Unmatched'),
+        dict(mock_books_data[1], rank=0, title='Match me'),
+    ]
+    service._cache.get_cache_time.return_value = None
+    with patch.object(main_routes, 'get_service', return_value=service):
+        rows, coverage = main_routes._search_all_categories('Match me', {'business-books': '商业'})
+    assert [(row['source_category'], row['source_index']) for row in rows] == [('business-books', 1)]
+    assert coverage['status'] == 'ready'
+    assert coverage['latest_update'] is None
 
 
 class TestFetchAllCategoryBooksWithStatus:
@@ -139,7 +113,7 @@ class TestFetchAllCategoryBooksWithStatus:
         assert books == {'a': []}
         assert unavailable == ['b']
 
-    def test_no_paid_translation_on_search(self):
+    def test_fetch_all_category_books_disables_translation_and_notifications(self):
         """搜索抓取路径必须关闭翻译与刷新通知（auto_translate=False, notify_refresh=False），
         并开启显式失败上报（report_failures=True）以区分真实失败与空结果。"""
         categories = {'a': 'A', 'b': 'B'}
@@ -170,7 +144,11 @@ class TestIndexSearchStatus:
 
     def test_ready_status_with_results(self, client):
         books = [{'title': '台北故事', 'author': 'X'}]
-        with patch.object(main_routes, '_search_all_categories', return_value=(books, [])) as mock_search:
+        with patch.object(
+            main_routes,
+            '_search_all_categories',
+            return_value=(books, {'status': 'ready', 'unavailable_categories': []}),
+        ) as mock_search:
             ctx = self._get_index_context(client)
         mock_search.assert_called_once()
         assert ctx['search_status'] == 'ready'
@@ -179,14 +157,20 @@ class TestIndexSearchStatus:
 
     def test_empty_status_when_no_category_failed(self, client):
         # 全部抓取成功，但搜索零匹配 -> 真实零结果，不是失败
-        with patch.object(main_routes, '_search_all_categories', return_value=([], [])):
+        with patch.object(
+            main_routes, '_search_all_categories', return_value=([], {'status': 'empty', 'unavailable_categories': []})
+        ):
             ctx = self._get_index_context(client, search='不存在关键词')
         assert ctx['search_status'] == 'empty'
         assert ctx['search_unavailable_count'] == 0
 
     def test_partial_status_when_some_categories_failed(self, client):
         books = [{'title': '台北故事', 'author': 'X'}]
-        with patch.object(main_routes, '_search_all_categories', return_value=(books, ['business-books'])):
+        with patch.object(
+            main_routes,
+            '_search_all_categories',
+            return_value=(books, {'status': 'partial', 'unavailable_categories': ['business-books']}),
+        ):
             ctx = self._get_index_context(client)
         assert ctx['search_status'] == 'partial'
         assert ctx['search_unavailable_count'] == 1
@@ -197,7 +181,7 @@ class TestIndexSearchStatus:
         with patch.object(
             main_routes,
             '_search_all_categories',
-            return_value=([], list(app.config['CATEGORIES'].keys())),
+            return_value=([], {'status': 'failed', 'unavailable_categories': list(app.config['CATEGORIES'])}),
         ):
             ctx = self._get_index_context(client)
         assert ctx['search_status'] == 'failed'
@@ -214,7 +198,9 @@ class TestIndexSearchStatus:
         assert ctx['search_unavailable_count'] == 0
 
     def test_data_load_failed_false_when_search(self, client):
-        with patch.object(main_routes, '_search_all_categories', return_value=([], [])):
+        with patch.object(
+            main_routes, '_search_all_categories', return_value=([], {'status': 'empty', 'unavailable_categories': []})
+        ):
             ctx = self._get_index_context(client, search='台北')
         assert ctx['data_load_failed'] is False
 
@@ -323,3 +309,193 @@ class TestRealFailurePropagation:
 
         assert unavailable == ['hardcover-fiction']
         assert books == {'business-books': []}
+
+
+class TestCachedRankingSearchRoutes:
+    @pytest.fixture
+    def cached_search(self, app, monkeypatch, mock_books_data):
+        categories = {'hardcover-fiction': '精装小说', 'business-books': '商业'}
+        monkeypatch.setitem(app.config, 'CATEGORIES', categories)
+        service = _build_book_service(Mock())
+        cache = service._cache
+        cache.get.return_value = None
+        cache.get_stale.side_effect = {
+            'books_hardcover-fiction': [
+                dict(
+                    mock_books_data[0],
+                    title="Tales: A Reader's Journey",
+                    title_zh='台北故事',
+                    author='J. K. Rivera',
+                    author_zh='李·里维拉',
+                    isbn13='978-0-14312-755-0',
+                    isbn10='0 143 12755 x',
+                    rank=4,
+                )
+            ]
+        }.get
+        cache.get_cache_time.return_value = '2025-08-09 12:34:56'
+        monkeypatch.setitem(app.extensions, 'book_service', service)
+        try:
+            yield service
+        finally:
+            service._executor.shutdown(wait=True)
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            "a reader's journey",
+            '台北故事',
+            '北',
+            'J. K.',
+            '李·里维拉',
+            '9780143127550',
+            '0-143-12755-x',
+            '978 0 14312 755 0',
+        ],
+    )
+    def test_home_and_both_apis_agree_without_remote_calls(self, client, cached_search, query):
+        from app.routes.api import books as api_books
+
+        with (
+            patch.object(main_routes, 'render_adaptive', side_effect=lambda name, **ctx: ctx),
+            patch.object(api_books, '_user_service') as activity,
+        ):
+            home = client.get('/', query_string={'search': query}).get_json()
+            assert [(row['source_category'], row['source_index']) for row in home['books']] == [
+                ('hardcover-fiction', 3)
+            ]
+            assert home['search_status'] == 'partial'
+            for path in ('/api/search', '/api/public/bestsellers/search'):
+                resp = client.get(path, query_string={'keyword': query})
+                assert resp.status_code == 200
+                data = resp.get_json()['data']
+                assert [b['title_zh'] for b in data['books']] == ['台北故事']
+                coverage = data['coverage']
+                assert coverage['status'] == 'partial'
+                assert coverage['available_categories'] == 1
+                assert coverage['total_categories'] == 2
+                assert coverage['unavailable_categories'] == ['business-books']
+                assert coverage['cache_times'] == {'hardcover-fiction': '2025-08-09 12:34:56'}
+            activity.save_search_history.assert_called_once()
+            activity.save_viewed_books.assert_not_called()
+        cached_search._nyt_client.fetch_books.assert_not_called()
+        cached_search._google_client.fetch_book_details.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'cached_rows, expected', [(None, 'failed'), ([], 'empty'), ([{'rank': 1}], 'failed'), ({}, 'failed')]
+    )
+    def test_missing_or_genuinely_empty_cache(self, client, cached_search, cached_rows, expected):
+        cached_search._cache.get_stale.side_effect = None
+        cached_search._cache.get_stale.return_value = cached_rows
+        for path in ('/api/search', '/api/public/bestsellers/search'):
+            response = client.get(path, query_string={'keyword': '000000'})
+            assert response.status_code == 200
+            assert response.get_json()['data']['coverage']['status'] == expected
+        cached_search._nyt_client.fetch_books.assert_not_called()
+
+    @pytest.mark.parametrize('mobile', [False, True])
+    def test_html_reports_scope_dates_and_missing_category(self, client, cached_search, mobile):
+        from bs4 import BeautifulSoup
+
+        response = client.get(
+            '/?search=absent&lang=en', headers={'User-Agent': 'iPhone Mobile' if mobile else 'Desktop'}
+        )
+        soup = BeautifulSoup(response.data, 'html.parser')
+        scope = soup.select_one('[data-search-coverage]')
+        assert not soup.select('script[src*="home-translation.js"]')
+        assert scope is not None
+        assert '1/2' in scope.get_text()
+        assert '2025-08-09' in scope.get_text()
+        assert 'Business' in scope.get_text()
+
+    def test_isbn_fragment_is_not_a_match(self):
+        assert filter_books_by_search([{'title': 'Other', 'isbn13': '9780143127550'}], '14312755') == []
+
+    def test_search_uses_visible_title_override_and_skips_serializing_candidates(
+        self, app_context, cached_search, mock_books_data
+    ):
+        from app.models.book import Book
+
+        cached_search._cache.get.side_effect = {
+            'books_hardcover-fiction': [
+                dict(mock_books_data[0], title='First', isbn13='9780316556323', title_zh='旧译'),
+                dict(mock_books_data[1], title='Second', details='long content' * 1000, title_zh='台北故事（译）'),
+            ]
+        }.get
+        with patch.object(Book, 'to_dict', side_effect=AssertionError('serializing a candidate')):
+            assert [book.title for book in cached_search.search_books('喀耳刻')] == ['First']
+            assert [book.title for book in cached_search.search_books('台北')] == ['Second']
+
+    def test_partial_cache_retains_readable_books_and_names_incomplete_category(
+        self, client, cached_search, mock_books_data
+    ):
+        cached_search._cache.get.side_effect = {
+            'books_hardcover-fiction': [mock_books_data[0], {'rank': 2}],
+            'books_business-books': [],
+        }.get
+        response = client.get('/api/public/bestsellers/search?keyword=Book')
+        data = response.get_json()['data']
+        assert len(data['books']) == 1
+        coverage = data['coverage']
+        assert coverage['status'] == 'partial'
+        assert coverage['unavailable_categories'] == []
+        assert coverage['incomplete_categories'] == ['hardcover-fiction']
+        assert coverage['available_categories'] == coverage['total_categories'] == 2
+        response = client.get('/?search=Book&lang=en')
+        assert b'Hardcover Fiction' in response.data
+        assert b'Incomplete caches' in response.data
+        assert b'0 categories unavailable' not in response.data
+
+    @pytest.mark.parametrize('path', ['/', '/api/search', '/api/public/bestsellers/search'])
+    def test_mixed_cached_rank_types_preserve_the_book_and_report_partial(
+        self, client, cached_search, mock_books_data, path
+    ):
+        from urllib.parse import parse_qs, urlsplit
+
+        from bs4 import BeautifulSoup
+
+        valid = dict(mock_books_data[0], title='Rank Probe Valid', rank='2')
+        invalid = [
+            dict(mock_books_data[1], title=f'Rank Probe Bad {i}', rank=rank)
+            for i, rank in enumerate(('second', None, False, 2.5, -1))
+        ]
+        cached_search._cache.get.side_effect = {
+            'books_hardcover-fiction': [valid, *invalid],
+            'books_business-books': [],
+        }.get
+        params = {'search' if path == '/' else 'keyword': 'Rank Probe', 'lang': 'en'}
+        response = client.get(path, query_string=params)
+        assert response.status_code == 200
+        if path == '/':
+            soup = BeautifulSoup(response.data, 'html.parser')
+            cards = soup.select('a.card-link')
+            assert len(cards) == 1 and 'Rank Probe Valid' in soup.get_text() and 'Rank Probe Bad' not in soup.get_text()
+            href = urlsplit(cards[0]['href'])
+            assert href.path == '/book/1'
+            assert parse_qs(href.query)['source_isbn'] == [valid['isbn13']]
+            scope = soup.select_one('[data-search-coverage]').get_text(' ', strip=True)
+            assert 'Incomplete caches' in scope and 'Hardcover Fiction' in scope
+        else:
+            data = response.get_json()['data']
+            assert [(book['title'], book['rank']) for book in data['books']] == [('Rank Probe Valid', 2)]
+            assert data['coverage']['status'] == 'partial'
+            assert data['coverage']['incomplete_categories'] == ['hardcover-fiction']
+        assert valid['rank'] == '2'  # The shared raw cache is read-only.
+        cached_search._nyt_client.fetch_books.assert_not_called()
+
+    @pytest.mark.parametrize('mobile,path', [(False, '/'), (True, '/'), (True, '/search')])
+    @pytest.mark.parametrize('lang', ['zh', 'en'])
+    def test_ranking_search_input_names_isbn(self, client, cached_search, mobile, path, lang):
+        from bs4 import BeautifulSoup
+
+        response = client.get(
+            path,
+            query_string={'lang': lang, 'search': '台北'},
+            headers={
+                'User-Agent': 'iPhone Mobile' if mobile else 'Desktop',
+            },
+        )
+        box = BeautifulSoup(response.data, 'html.parser').select_one('input[name=search]')
+        for attr in ('placeholder', 'aria-label'):
+            assert 'ISBN' in box[attr]
+            assert ('作者' if lang == 'zh' else 'author') in box[attr]

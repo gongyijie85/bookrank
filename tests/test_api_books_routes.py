@@ -3,6 +3,8 @@
 import json
 from unittest.mock import MagicMock
 
+from app.services.book_service import RankingSearchResult
+
 
 class TestGetBooks:
     """测试 /api/books/<category>"""
@@ -61,7 +63,7 @@ class TestSearchBooks:
 
     def test_valid_search(self, client, app):
         mock_service = MagicMock()
-        mock_service.search_books.return_value = []
+        mock_service.search_cached_rankings.return_value = RankingSearchResult(cache_times={'hardcover-fiction': None})
         mock_service.get_latest_cache_time.return_value = None
 
         with app.app_context():
