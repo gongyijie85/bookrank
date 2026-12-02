@@ -175,8 +175,7 @@ class WeeklyReportService:
             save_week_snapshot(
                 snapshot_rows, week_start, week_end, completed_category_ids=completed, commit=existing_report is None
             )
-            report = existing_report or WeeklyReport(week_start=week_start, week_end=week_end)
-            report.report_date = date.today()
+            report = existing_report or WeeklyReport(report_date=date.today(), week_start=week_start, week_end=week_end)
             report.title = title
             report.summary = summary
             report.content = json.dumps(content, ensure_ascii=False)

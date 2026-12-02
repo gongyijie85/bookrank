@@ -6,11 +6,14 @@
     · <span data-zh="最近缓存更新" data-en="Latest cache update">{{ 'Latest cache update' if _locale == 'en' else '最近缓存更新' }}</span>
     <time>{{ search_coverage.latest_update }} UTC</time>
     {% endif %}
-    {% if search_coverage.unavailable_categories %}
-    · <span data-zh="缺少缓存" data-en="Missing caches">{{ 'Missing caches' if _locale == 'en' else '缺少缓存' }}</span>
-    {% for category in search_coverage.unavailable_categories %}
+    {% for group, zh, en in [(search_coverage.unavailable_categories, '缺少缓存', 'Missing caches'),
+                             (search_coverage.incomplete_categories, '缓存缺少部分书目', 'Incomplete caches')] %}
+    {% if group %}
+    · <span data-zh="{{ zh }}" data-en="{{ en }}">{{ en if _locale == 'en' else zh }}</span>
+    {% for category in group %}
     <span data-zh="{{ categories[category] }}" data-en="{{ category_names_en.get(category, category) }}">{{ category_names_en.get(category, category) if _locale == 'en' else categories[category] }}</span>{{ ', ' if not loop.last }}
     {% endfor %}
     {% endif %}
+    {% endfor %}
 </p>
 {% endif %}

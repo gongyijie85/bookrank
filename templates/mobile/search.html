@@ -18,9 +18,9 @@
 <form action="/" method="get" class="m-search-form">
     <div class="m-search-input-wrap">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input type="search" name="search" placeholder="{{ _('输入书名、作者...') }}"
-               required autofocus
-               aria-label="{{ _('搜索关键词') }}">
+        <input type="search" name="search" placeholder="{{ _('书名、作者或 ISBN') }}"
+               data-i18n-placeholder="search_placeholder" required autofocus
+               aria-label="{{ _('搜索全部 NYT 分类：书名、作者或 ISBN') }}" data-i18n-aria-label="home_search_all_label">
     </div>
     <button type="submit" class="m-btn m-btn-primary">{{ _('搜索') }}</button>
 </form>

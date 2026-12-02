@@ -108,6 +108,27 @@ def source_isbn_detail(app, db, monkeypatch):
 
 
 class TestBookDetailSourceISBN:
+    def test_no_isbn_model_id_follows_book_and_then_returns_404(self, source_isbn_detail, monkeypatch):
+        from app.models.book import Book
+        from app.routes import main
+
+        fixture = source_isbn_detail
+        row = Book.from_api_response(
+            {'title': 'No ISBN original', 'author': 'A'}, fixture['category'], '', '', '', {}
+        ).to_dict()
+        monkeypatch.setattr(main, 'render_adaptive', fixture['render'])
+        cache = fixture['cache']
+        cache.get.return_value = [fixture['new_row'], row]
+        url = '/book/0'
+        response = fixture['client'].get(url, query_string={'source_id': row['id'], 'lang': 'en'})
+        assert response.status_code == 200
+        assert BeautifulSoup(response.data, 'html.parser').h1.get_text(strip=True) == row['title']
+        for wrong_id in ('', 'unknown'):
+            assert fixture['client'].get(url, query_string={'source_id': wrong_id}).status_code == 404
+        cache.get.return_value = [fixture['new_row']]
+        assert fixture['client'].get(url, query_string={'source_id': row['id']}).status_code == 404
+        fixture['nyt'].fetch_books.assert_not_called()
+
     @pytest.mark.parametrize('isbn', ['9780306406157', '0-143-12755-x'])
     def test_details_api_locates_reordered_book_by_either_isbn(self, source_isbn_detail, isbn):
         fixture = source_isbn_detail

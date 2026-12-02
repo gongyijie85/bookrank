@@ -53,6 +53,7 @@ def _mock_book_service(by_category):
     svc.get_books_by_category.side_effect = _get_books
     svc.get_cache_time.return_value = '2024-01-14'
     svc.get_latest_cache_time.return_value = '2024-01-14'
+    svc._read_cached_ranking.side_effect = lambda category: (_get_books(category), False)
     svc.search_cached_rankings.side_effect = lambda keyword, categories: BookService.search_cached_rankings(
         svc, keyword, categories
     )
@@ -126,6 +127,7 @@ def test_card_payload_keeps_excerpts_and_full_api_stays_compatible(client):
         assert not {'details', 'details_zh', 'buy_links'}.intersection(card)
         assert card['description_excerpt'].startswith('Details excerpt: A detailed story.')
         assert card['isbn13'] == book.isbn13
+        assert card['id'] == book.id
     assert full['details'] == book.details
     assert full['buy_links'] == book.buy_links
 

@@ -1529,17 +1529,17 @@ def _source_isbn(*values: object) -> str | None:
 
 
 def _resolve_ranked_book(
-    category: str, book_index: int, raw_isbn: str | None
+    category: str, book_index: int, raw_isbn: str | None, source_id: str | None = None
 ) -> tuple[dict[str, Any] | None, int | None, str | None]:
     """Resolve an ISBN against the ranking and saved metadata, or an old URL by position."""
     source_isbn = _source_isbn(raw_isbn)
-    if raw_isbn is not None and source_isbn is None:
+    if (raw_isbn is not None and source_isbn is None) or (source_id is not None and not source_id.strip()):
         return None, None, None
 
     books_data: list = []
     ranking_error = None
     try:
-        if source_isbn:
+        if source_isbn or source_id:
             books_data, _ = _get_books_for_category(category, cached_only=True, report_failures=True)
         else:
             books_data, _ = _get_books_for_category(category)
@@ -1558,6 +1558,12 @@ def _resolve_ranked_book(
         ranking_error = '书籍暂时无法加载，请稍后再试'
 
     if source_isbn is None:
+        if source_id is not None:
+            for index, entry in enumerate(books_data):
+                book_id = entry.get('id')
+                if isinstance(book_id, str) and book_id.strip() == source_id:
+                    return entry.copy(), index, None
+            return None, None, ranking_error
         if 0 <= book_index < len(books_data):
             return books_data[book_index].copy(), book_index, None
         return None, None, ranking_error
@@ -1581,7 +1587,9 @@ def book_detail(book_index: int):
     if category not in categories:
         category = default_category
     back_url = safe_return_path(request.args.get('return_to'), '/')
-    book, ranked_index, ranking_error = _resolve_ranked_book(category, book_index, request.args.get('source_isbn'))
+    book, ranked_index, ranking_error = _resolve_ranked_book(
+        category, book_index, request.args.get('source_isbn'), request.args.get('source_id')
+    )
 
     if book is None:
         if ranking_error:

@@ -64,11 +64,12 @@ class RankingSearchResult:
     matches: list[tuple[str, int, Book]] = field(default_factory=list)
     cache_times: dict[str, str | None] = field(default_factory=dict)
     unavailable: list[str] = field(default_factory=list)
+    incomplete: list[str] = field(default_factory=list)
 
     def coverage(self) -> dict[str, Any]:
         if not self.cache_times:
             status = 'failed'
-        elif self.unavailable:
+        elif self.unavailable or self.incomplete:
             status = 'partial'
         else:
             status = 'ready' if self.matches else 'empty'
@@ -77,6 +78,7 @@ class RankingSearchResult:
             'available_categories': len(self.cache_times),
             'total_categories': len(self.cache_times) + len(self.unavailable),
             'unavailable_categories': self.unavailable,
+            'incomplete_categories': self.incomplete,
             'cache_times': self.cache_times,
             'latest_update': max((time for time in self.cache_times.values() if time), default=None),
         }
@@ -226,11 +228,21 @@ class BookService:
         if not cached_data:
             return []
 
-        books = []
+        books: list[Book] = []
         for book_data in cached_data:
             try:
-                books.append(Book(**book_data))
-            except TypeError as e:
+                book = Book(**book_data)
+                rank = book_data['rank']
+                if isinstance(rank, str) and rank.isascii() and rank.strip().isdecimal():
+                    rank = int(rank)
+                elif type(rank) is int and rank == 0:
+                    # Older caches used zero for missing rank; retain their listing-order fallback.
+                    rank = len(books) + 1
+                if type(rank) is not int or rank < 1:
+                    raise ValueError('expected a positive integer rank')
+                book.rank = rank
+                books.append(book)
+            except (TypeError, ValueError) as e:
                 logger.warning(f'Invalid cached book for {category_id}: {e}')
         self._hydrate_language_pack(books)
         return books
@@ -251,6 +263,19 @@ class BookService:
         if books:
             logger.warning(f'Returning stale cached books for {category_id}')
         return books
+
+    def _read_cached_ranking(self, category_id: str) -> tuple[list[Book], bool]:
+        """Return readable books and whether some rows could not be decoded."""
+        cache_key = f'books_{category_id}'
+        cached_data = self._cache.get(cache_key)
+        if cached_data is None:
+            cached_data = self._cache.get_stale(cache_key)
+        if not isinstance(cached_data, list):
+            raise APIException(f'Cache unavailable for category {category_id}')
+        books = self._books_from_cache_data(cached_data, category_id)
+        if cached_data and not books:
+            raise APIException(f'No readable cached books for category {category_id}')
+        return books, len(books) != len(cached_data)
 
     def get_books_by_category(
         self,
@@ -285,14 +310,7 @@ class BookService:
         cache_key = f'books_{category_id}'
 
         if cached_only:
-            cached_data = self._cache.get(cache_key)
-            if cached_data is None:
-                cached_data = self._cache.get_stale(cache_key)
-            if not isinstance(cached_data, list):
-                raise APIException(f'Cache unavailable for category {category_id}')
-            books = self._books_from_cache_data(cached_data, category_id)
-            if cached_data and not books:
-                raise APIException(f'No readable cached books for category {category_id}')
+            books, _incomplete = self._read_cached_ranking(category_id)
             return books
 
         if is_space_runtime():
@@ -880,11 +898,13 @@ class BookService:
         matches = ranking_search_matcher(keyword)
         for category_id in list(self._categories) if categories is None else categories:
             try:
-                books = self.get_books_by_category(category_id, cached_only=True)
+                books, incomplete = self._read_cached_ranking(category_id)
             except (APIException, APIRateLimitException, ExternalAPIError, OSError) as exc:
                 logger.info('Ranking cache unavailable for %s: %s', category_id, exc)
                 result.unavailable.append(category_id)
                 continue
+            if incomplete:
+                result.incomplete.append(category_id)
             result.cache_times[category_id] = self.get_cache_time(category_id)
             for index, book in enumerate(books):
                 if matches(vars(book)):

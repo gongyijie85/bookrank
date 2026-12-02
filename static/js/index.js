@@ -105,9 +105,14 @@ function renderSearchSuggestions() {
 
     if (query) {
         const books = (Array.isArray(booksData) && booksData.length > 0) ? booksData : (window.booksData || []);
+        const isbnQuery = rankingIsbn(query);
+        const textQuery = query.toLowerCase();
         const results = books.filter(book => {
-            const searchStr = `${book.title} ${book.title_zh || ''} ${book.author} ${book.description || ''}`.toLowerCase();
-            return searchStr.includes(query.toLowerCase());
+            if (isbnQuery) {
+                return [book.isbn13, book.isbn10].some(value => rankingIsbn(value) === isbnQuery);
+            }
+            return [book.title, book.title_zh, book.author, book.author_zh]
+                .some(value => typeof value === 'string' && value.toLowerCase().includes(textQuery));
         }).slice(0, 5);
 
         if (results.length === 0 && history.length === 0) {
@@ -120,11 +125,12 @@ function renderSearchSuggestions() {
             html += `<div class="suggestions-header">${esc(t('search_books', currentLanguage))}</div>`;
             html += '<ul class="suggestions-list">';
             results.forEach(book => {
-                const title = currentLanguage === 'zh' ? (book.title_zh || book.title) : book.title;
+                const title = currentLanguage === 'zh' ? (book.title_zh || book.title) : (book.title || book.title_zh);
+                const selectedQuery = isbnQuery || title || rankingIsbn(book.isbn13, book.isbn10) || query;
                 html += `
-                    <li class="suggestion-item" data-search-query="${esc(book.title)}">
+                    <li class="suggestion-item" data-search-query="${esc(selectedQuery)}">
                         <svg class="icon" width="16" height="16"><use href="#icon-search"/></svg>
-                        <span>${esc(title)}</span>
+                        <span>${esc(title || selectedQuery)}</span>
                     </li>`;
             });
             html += '</ul>';
@@ -287,7 +293,7 @@ document.addEventListener('DOMContentLoaded', function() {
  * localStorage 持久层：跨会话 24h 内切换同分类也走缓存
  */
 const _memoryCategoryCache = new Map();
-const _CATEGORY_CACHE_VERSION = 2;
+const _CATEGORY_CACHE_VERSION = 3;
 
 function hasTranslatedCategoryTitles(books) {
     return Array.isArray(books) && books.every(book =>
@@ -501,18 +507,12 @@ function resolveCategoryLabel(book, categoryId, lang) {
 /**
  * 用指定语言重渲染当前已加载的图书（grid + list 视图）
  * 切换语言时被 languagechange 监听器调用，不重新请求 API
- * 数据来源优先级：1) 分类切换后的内存变量 booksData  2) 服务端嵌入的 initial-books-data
+ * booksData 由 SSR 初始化，切换分类后（含空榜）使用当前分类的数据。
  * @param {string} lang - 'zh' | 'en'
  */
 function rerenderCurrentBooks(lang) {
     var books = booksData;
-    if (!Array.isArray(books) || books.length === 0) {
-        var node = document.getElementById('initial-books-data');
-        if (node) {
-            try { books = JSON.parse(node.textContent || '[]'); } catch (e) { books = []; }
-        }
-    }
-    if (!Array.isArray(books) || books.length === 0) {
+    if (!Array.isArray(books)) {
         return;
     }
     var category = currentCategory || (window.APP_CONFIG && window.APP_CONFIG.currentCategory) || 'hardcover-fiction';
@@ -583,7 +583,7 @@ function updateMonthlyListHint(category, books, updateFrequency, listPublishedDa
     if (!hintEl) return;
 
     const frequency = getCategoryUpdateFrequency(category, updateFrequency);
-    if (frequency !== 'monthly') {
+    if (window.APP_CONFIG?.searchQuery || frequency !== 'monthly') {
         hintEl.hidden = true;
         hintEl.textContent = '';
         return;
@@ -675,12 +675,36 @@ function rankingIsbn(...values) {
     return '';
 }
 
-function rankingDetailUrl(index, category, isbn) {
+function rankingDetailUrl(index, category, isbn, sourceId) {
+    if (!isbn && !sourceId) return '';
     const urlLang = new URLSearchParams(window.location.search).get('lang');
     const lang = [urlLang, window.__APP_LANG__, currentLanguage].find(value => value === 'zh' || value === 'en');
     const params = new URLSearchParams({ category, lang: lang || 'en', return_to: window.location.pathname + window.location.search });
     if (isbn) params.set('source_isbn', isbn);
+    else params.set('source_id', sourceId);
     return `/book/${encodeURIComponent(index)}?${params}`;
+}
+
+function updateRankingItemList(books, grid, lang) {
+    const script = document.getElementById('ranking-item-list');
+    if (!script) return;
+    const cards = grid.querySelectorAll('article.card');
+    const itemListElement = books.map((book, index) => {
+        const item = { '@type': 'Book', name: lang === 'zh' ? (book.title_zh || book.title) : book.title };
+        if (book.author) item.author = { '@type': 'Person', name: book.author };
+        const isbn = rankingIsbn(book.isbn13, book.isbn10);
+        if (isbn) item.isbn = isbn;
+        if (book.cover) item.image = book.cover;
+        const link = cards[index].querySelector('a.card-link[href]');
+        if (link) {
+            const url = new URL(link.href);
+            url.searchParams.delete('lang');
+            url.searchParams.delete('return_to');
+            item.url = url.href;
+        }
+        return { '@type': 'ListItem', position: index + 1, item };
+    });
+    script.textContent = JSON.stringify({ '@context': 'https://schema.org', '@type': 'ItemList', itemListElement });
 }
 
 function updateBooksOnPage(books, category, updateTime, updateFrequency, listPublishedDate) {
@@ -718,7 +742,8 @@ function updateBooksOnPage(books, category, updateTime, updateFrequency, listPub
             const sourceIndex = book.source_index ?? rank - 1;
             const sourceCategory = book.source_category || category;
             const sourceIsbn = rankingIsbn(book.isbn13, book.isbn10);
-            const detailUrl = rankingDetailUrl(sourceIndex, sourceCategory, sourceIsbn);
+            const sourceId = !sourceIsbn && typeof book.id === 'string' ? book.id.trim() : '';
+            const detailUrl = rankingDetailUrl(sourceIndex, sourceCategory, sourceIsbn, sourceId);
             const cover = book.cover && book.cover !== defaultCover
                 ? book.cover
                 : (book._original_cover || defaultCover);
@@ -733,11 +758,12 @@ function updateBooksOnPage(books, category, updateTime, updateFrequency, listPub
             return `
             <article class="card card-animate"
                      data-isbn="${sourceIsbn}"
+                     ${sourceId ? `data-source-id="${esc(sourceId)}"` : ''}
                      data-index="${sourceIndex}"
                      data-category="${esc(sourceCategory)}"
                      ${isZh && (!book.title_zh || (book.description && !book.description_zh)) ? 'data-needs-translation="1"' : ''}
                      aria-label="${esc(title)} - ${esc(t('card_rank_aria', lang, { n: rank }))}">
-                <a class="card-link" href="${esc(detailUrl)}">
+                <a class="card-link" ${detailUrl ? `href="${esc(detailUrl)}"` : 'role="link" aria-disabled="true"'}>
                 <div class="card-image">
                     <div class="cover-frame">
                         <img src="${esc(coverToSrc(cover) || defaultCover)}"
@@ -767,6 +793,7 @@ function updateBooksOnPage(books, category, updateTime, updateFrequency, listPub
                         ${book.weeks_on_list ? `<span class="card-pub-isbn-item weeks" title="${esc(t('weeks_on_list', lang))}">${esc(t('card_weeks_suffix', lang, { n: book.weeks_on_list }))}</span>` : ''}
                     </p>` : ''}
                     <p class="card-desc">${esc(desc || noDescription)}</p>
+                    ${detailUrl ? '' : `<small>${isZh ? '详情暂不可用' : 'Details unavailable'}</small>`}
                 </div>
                 </a>
             </article>
@@ -774,6 +801,7 @@ function updateBooksOnPage(books, category, updateTime, updateFrequency, listPub
     }
 
 
+    if (gridEl) updateRankingItemList(books, gridEl, lang);
     const exportActions = document.querySelector('.home-toolbar');
     if (exportActions) {
         const infoEl = exportActions.querySelector('.export-info');
@@ -880,7 +908,8 @@ function handleCardClick(e) {
     if (!card) return;
     const index = card.getAttribute('data-index');
     const category = card.getAttribute('data-category') || window.currentCategory || window.APP_CONFIG.currentCategory;
-    window.location.href = rankingDetailUrl(index, category, rankingIsbn(card.getAttribute('data-isbn')));
+    const detailUrl = rankingDetailUrl(index, category, rankingIsbn(card.getAttribute('data-isbn')), card.getAttribute('data-source-id'));
+    if (detailUrl) window.location.href = detailUrl;
 }
 
 if (booksGrid) booksGrid.addEventListener('click', handleCardClick);
@@ -972,6 +1001,7 @@ window.addEventListener('languagechange', function(e) {
 /* 按需翻译：中文页对缺中文标题的卡片逐本请求服务端翻译（结果服务端持久化）。
    免费层后台线程不可靠，故由前端在空闲时逐本触发；失败即停，不打扰阅读。 */
 function initOnDemandTranslation() {
+    if (window.APP_CONFIG && window.APP_CONFIG.searchQuery) return;
     try {
         var lang = document.documentElement.getAttribute('lang') || '';
         var appLang = null;

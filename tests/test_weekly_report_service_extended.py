@@ -197,7 +197,7 @@ class TestGenerateReportForceRegenerate:
             week_end = date(2026, 1, 11)
 
             existing = WeeklyReport(
-                report_date=date.today(),
+                report_date=date(2026, 1, 12),
                 week_start=week_start,
                 week_end=week_end,
                 title='旧周报',
@@ -217,6 +217,7 @@ class TestGenerateReportForceRegenerate:
             report = service.generate_report(week_start, week_end, force_regenerate=True)
             assert report is not None
             assert report.title != '旧周报'
+            assert service.get_report_by_date(date(2026, 1, 12)).id == existing.id
             assert report.id == existing.id
             assert report.view_count == 12
             db.session.remove()

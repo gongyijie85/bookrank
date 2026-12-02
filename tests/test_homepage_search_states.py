@@ -123,7 +123,9 @@ class TestListingHierarchy:
         [('978-0-306-40615-7', '014312755X', '9780306406157'), ('bad', '0 143 12755 x', '014312755X'), ('', '', None)],
     )
     def test_search_card_and_structured_data_link_to_original_book(self, client, mobile, isbn13, isbn10, expected):
-        book = _make_book(isbn13=isbn13, isbn10=isbn10, source_category='hardcover-nonfiction', source_index=7)
+        book = _make_book(
+            id='stable-book', isbn13=isbn13, isbn10=isbn10, source_category='hardcover-nonfiction', source_index=7
+        )
         path = '/?search=Test&lang=en'
         with patch.object(
             main_routes,
@@ -145,9 +147,25 @@ class TestListingHierarchy:
             query = parse_qs(url.query, keep_blank_values=True)
             assert query['category'] == ['hardcover-nonfiction']
             assert query.get('source_isbn') == ([expected] if expected else None)
+            assert query.get('source_id') == (None if expected else ['stable-book'])
         assert parse_qs(urlsplit(card['href']).query)['return_to'] == [path]
         if mobile:
             assert card['data-href'] == card['href']
+
+    @pytest.mark.parametrize('mobile', [False, True])
+    def test_unidentified_book_has_no_rank_only_destination(self, client, mobile):
+        book = _make_book(id=' ', isbn13='bad', isbn10='')
+        with patch.object(main_routes, '_get_books_for_category', return_value=([book], None)):
+            response = client.get('/?lang=en', headers={'User-Agent': 'iPhone Mobile' if mobile else 'Desktop'})
+        soup = BeautifulSoup(response.data, 'html.parser')
+        card = soup.select_one('.m-book-card' if mobile else '.card-link')
+        assert card.get('aria-disabled') == 'true' and not card.has_attr('href') and not card.has_attr('data-href')
+        item_list = next(
+            data
+            for tag in soup.select('script[type="application/ld+json"]')
+            if (data := json.loads(tag.string)).get('@type') == 'ItemList'
+        )
+        assert 'url' not in item_list['itemListElement'][0]['item']
 
     def test_visible_isbn_is_rendered_and_data_isbn_kept(self, client):
         """两条都要成立：可见文本给人看，`data-isbn` 属性给 JS 用。

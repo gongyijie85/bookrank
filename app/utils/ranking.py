@@ -4,6 +4,7 @@ from typing import Any
 _NO_PREVIOUS_RANK = {'', '0', 'none', '无'}
 
 _CARD_FIELDS = {
+    'id',
     'isbn13',
     'isbn10',
     'title',

@@ -402,6 +402,7 @@ class TestCachedRankingSearchRoutes:
         )
         soup = BeautifulSoup(response.data, 'html.parser')
         scope = soup.select_one('[data-search-coverage]')
+        assert not soup.select('script[src*="home-translation.js"]')
         assert scope is not None
         assert '1/2' in scope.get_text()
         assert '2025-08-09' in scope.get_text()
@@ -424,3 +425,77 @@ class TestCachedRankingSearchRoutes:
         with patch.object(Book, 'to_dict', side_effect=AssertionError('serializing a candidate')):
             assert [book.title for book in cached_search.search_books('喀耳刻')] == ['First']
             assert [book.title for book in cached_search.search_books('台北')] == ['Second']
+
+    def test_partial_cache_retains_readable_books_and_names_incomplete_category(
+        self, client, cached_search, mock_books_data
+    ):
+        cached_search._cache.get.side_effect = {
+            'books_hardcover-fiction': [mock_books_data[0], {'rank': 2}],
+            'books_business-books': [],
+        }.get
+        response = client.get('/api/public/bestsellers/search?keyword=Book')
+        data = response.get_json()['data']
+        assert len(data['books']) == 1
+        coverage = data['coverage']
+        assert coverage['status'] == 'partial'
+        assert coverage['unavailable_categories'] == []
+        assert coverage['incomplete_categories'] == ['hardcover-fiction']
+        assert coverage['available_categories'] == coverage['total_categories'] == 2
+        response = client.get('/?search=Book&lang=en')
+        assert b'Hardcover Fiction' in response.data
+        assert b'Incomplete caches' in response.data
+        assert b'0 categories unavailable' not in response.data
+
+    @pytest.mark.parametrize('path', ['/', '/api/search', '/api/public/bestsellers/search'])
+    def test_mixed_cached_rank_types_preserve_the_book_and_report_partial(
+        self, client, cached_search, mock_books_data, path
+    ):
+        from urllib.parse import parse_qs, urlsplit
+
+        from bs4 import BeautifulSoup
+
+        valid = dict(mock_books_data[0], title='Rank Probe Valid', rank='2')
+        invalid = [
+            dict(mock_books_data[1], title=f'Rank Probe Bad {i}', rank=rank)
+            for i, rank in enumerate(('second', None, False, 2.5, -1))
+        ]
+        cached_search._cache.get.side_effect = {
+            'books_hardcover-fiction': [valid, *invalid],
+            'books_business-books': [],
+        }.get
+        params = {'search' if path == '/' else 'keyword': 'Rank Probe', 'lang': 'en'}
+        response = client.get(path, query_string=params)
+        assert response.status_code == 200
+        if path == '/':
+            soup = BeautifulSoup(response.data, 'html.parser')
+            cards = soup.select('a.card-link')
+            assert len(cards) == 1 and 'Rank Probe Valid' in soup.get_text() and 'Rank Probe Bad' not in soup.get_text()
+            href = urlsplit(cards[0]['href'])
+            assert href.path == '/book/1'
+            assert parse_qs(href.query)['source_isbn'] == [valid['isbn13']]
+            scope = soup.select_one('[data-search-coverage]').get_text(' ', strip=True)
+            assert 'Incomplete caches' in scope and 'Hardcover Fiction' in scope
+        else:
+            data = response.get_json()['data']
+            assert [(book['title'], book['rank']) for book in data['books']] == [('Rank Probe Valid', 2)]
+            assert data['coverage']['status'] == 'partial'
+            assert data['coverage']['incomplete_categories'] == ['hardcover-fiction']
+        assert valid['rank'] == '2'  # The shared raw cache is read-only.
+        cached_search._nyt_client.fetch_books.assert_not_called()
+
+    @pytest.mark.parametrize('mobile,path', [(False, '/'), (True, '/'), (True, '/search')])
+    @pytest.mark.parametrize('lang', ['zh', 'en'])
+    def test_ranking_search_input_names_isbn(self, client, cached_search, mobile, path, lang):
+        from bs4 import BeautifulSoup
+
+        response = client.get(
+            path,
+            query_string={'lang': lang, 'search': '台北'},
+            headers={
+                'User-Agent': 'iPhone Mobile' if mobile else 'Desktop',
+            },
+        )
+        box = BeautifulSoup(response.data, 'html.parser').select_one('input[name=search]')
+        for attr in ('placeholder', 'aria-label'):
+            assert 'ISBN' in box[attr]
+            assert ('作者' if lang == 'zh' else 'author') in box[attr]
