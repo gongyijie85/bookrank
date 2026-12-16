@@ -99,6 +99,109 @@ def test_offline_empty_issue_never_invents_a_book_or_makes_requests(app, db):
     assert json.loads(report.content)['selection']['picks'] == []
 
 
+def test_weekly_task_prepares_print_and_download_rechecks_visibility(app, db, store, sources, monkeypatch):
+    from fpdf import FPDF
+
+    from app.tasks import weekly_report_task as task
+
+    monkeypatch.setattr(task, '_last_report_trigger_time', 0)
+    store.title = 'Preorder prepared for the weekly job'
+    db.session.commit()
+    renders = []
+    output = FPDF.output
+
+    def capture(pdf, *args, **kwargs):
+        data = output(pdf, *args, **kwargs)
+        renders.append(bytes(data))
+        return data
+
+    with (
+        patch.object(WeeklyReportService, '_collect_weekly_data', return_value=collected()),
+        patch.object(FPDF, 'output', capture),
+    ):
+        report = task.generate_weekly_report(force_regenerate=True)
+        assert report and len(renders) == 1
+        client = app.test_client()
+        url = f'/reports/weekly/{report.report_date}/export?format=print'
+        assert client.get(url).data == client.get(url).data == renders[0]
+        assert len(renders) == 1
+        store.is_displayable = False
+        db.session.commit()
+        with patch.object(FPDF, 'multi_cell', autospec=True, side_effect=FPDF.multi_cell) as lines:
+            response = client.get(url)
+        assert response.data.startswith(b'%PDF-') and response.data != renders[0]
+        assert len(renders) == 2
+        assert 'Preorder prepared' not in str(lines.call_args_list)
+        # 目录未变，同一期的海外榜单仍可能补全。
+        updated = json.loads(report.content)
+        updated['selection']['picks'][0]['title'] = 'Revised title on the same date'
+        report.content = json.dumps(updated)
+        db.session.commit()
+        assert client.get(url).data != response.data
+        assert len(renders) == 3
+        assert sources.call_count == 3
+
+
+def test_print_generation_failure_keeps_published_issue_and_allows_retry(app, store, sources, monkeypatch):
+    from app.tasks import weekly_report_task as task
+
+    monkeypatch.setattr(task, '_last_report_trigger_time', 0)
+    store.title = 'Retry after a temporary PDF failure'
+    with (
+        patch.object(WeeklyReportService, '_collect_weekly_data', return_value=collected()),
+        patch('app.services.export_service.FPDF', side_effect=RuntimeError('font unavailable')) as render,
+    ):
+        report = task.generate_weekly_report(force_regenerate=True)
+        assert report and render.called
+    assert WeeklyReport.query.one().id == report.id
+    assert app.test_client().get(f'/reports/weekly/{report.report_date}/export?format=print').data.startswith(b'%PDF-')
+
+
+def test_print_download_omits_only_the_ranking_appendix_and_keeps_all_pages(app, store, sources):
+    from fpdf import FPDF
+
+    service = WeeklyReportService(Mock())
+    with patch.object(service, '_collect_weekly_data', return_value=collected()):
+        report = service.generate_report(*WEEK)
+    body = json.loads(report.content)
+    body['total_books'] = 120
+    body['featured_books'] = [{'title': 'Ranking appendix', 'author': 'Author', 'reason': 'Example'}]
+    body['selection']['news'] *= 15
+    body['selection']['news'][-1]['title'] = 'Last story in a long issue'
+    report.content = json.dumps(body)
+    path = f'/reports/weekly/{report.report_date}'
+    client = app.test_client()
+    for fmt in ('print', 'pdf'):
+        pdf = FPDF()
+        with (
+            patch('app.services.export_service.FPDF', return_value=pdf),
+            patch.object(pdf, 'multi_cell', wraps=pdf.multi_cell) as paragraphs,
+            patch.object(pdf, 'cell', wraps=pdf.cell) as labels,
+        ):
+            response = client.get(f'{path}/export?format={fmt}')
+        assert response.mimetype == 'application/pdf' and response.data.startswith(b'%PDF-')
+        edition = 'print' if fmt == 'print' else 'report'
+        assert f'bookrank-weekly-{edition}-{report.report_date}.pdf' in response.headers['Content-Disposition']
+        assert len(pdf.pages) >= 3
+        text = ' '.join(c.args[2] for c in paragraphs.call_args_list if len(c.args) >= 3)
+        assert all(s in text for s in ('Test Novel', 'Next Spring', 'Last story in a long issue', '采购', '运营'))
+        assert ('Ranking appendix' in str(labels.call_args_list)) == (fmt == 'pdf')
+
+
+def test_legacy_report_has_no_selection_print_link_or_mislabelled_download(app, db, store):
+    from app.services.export_service import ExportService
+
+    legacy = WeeklyReport(week_start=WEEK[0], week_end=WEEK[1], report_date=TODAY, title='Old', content='{}')
+    db.session.add(legacy)
+    db.session.commit()
+    client = app.test_client()
+    path = f'/reports/weekly/{TODAY}'
+    assert b'format=print' not in client.get(path).data
+    assert client.get(f'{path}/export?format=print').status_code == 404
+    assert ExportService().export_weekly_report_pdf(legacy, compact=True) is None
+    assert client.get(f'{path}/export').data.startswith(b'%PDF-')
+
+
 def test_selection_pdf_separates_edition_advice_from_nyt_and_paginates(store, sources):
     from fpdf import FPDF
 
@@ -119,7 +222,8 @@ def test_selection_pdf_separates_edition_advice_from_nyt_and_paginates(store, so
     assert any(('外文书店' in label and '核' in label) or 'Verify the print ISBN' in label for label in labels)
 
 
-def test_selection_pdf_without_chinese_fonts_is_legible(store, sources):
+@pytest.mark.parametrize('compact', [False, True])
+def test_selection_pdf_without_chinese_fonts_is_legible(store, sources, compact):
     from fpdf import FPDF
 
     from app.services.export_service import ExportService
@@ -133,7 +237,7 @@ def test_selection_pdf_without_chinese_fonts_is_legible(store, sources):
         patch.object(ExportService, '_init_pdf_font', return_value=False),
         patch.object(pdf, 'multi_cell', wraps=pdf.multi_cell) as paragraphs,
     ):
-        assert ExportService().export_weekly_report_pdf(report)
+        assert ExportService().export_weekly_report_pdf(report, compact=compact)
     rendered = ' '.join(str(c.args[2]) for c in paragraphs.call_args_list if len(c.args) >= 3)
     assert 'Test Novel' in rendered and 'Buying' in rendered and 'Merchandising' in rendered
     assert '???' not in rendered
@@ -201,6 +305,9 @@ def test_current_issue_serves_without_nyt_and_does_not_refetch_on_read(app, db, 
             soup = BeautifulSoup(resp.data, 'html.parser')
             block = soup.select_one('.selection-digest')
             assert block is not None
+            link = block.select_one('a[href*="format=print"]')
+            assert link and ('精简打印版' if lang == 'zh' else 'Print edition') in link.get_text()
+            assert block.select_one('a[href*="format=pdf"]') and block.select_one('a[href*="format=excel"]')
             text = block.get_text(' ', strip=True)
             assert 'Test Novel' in text and '9781954118812' in text and 'Next Spring' in text
             assert 'Hidden' not in text and '简体中文' not in text

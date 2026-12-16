@@ -1,5 +1,6 @@
 """导出服务"""
 
+import json
 import logging
 from io import BytesIO
 from pathlib import Path
@@ -11,9 +12,13 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from ..utils.date_helpers import format_chinese_date, parse_report_content
 from ..utils.error_handler import ErrorCategory, log_error
 from ..utils.weekly_report_presentation import prepare_report_presentation
+from .cache_service import MemoryCache
 from .weekly_selection import overview, reading_rows
 
 logger = logging.getLogger(__name__)
+
+# 只存成品字节。工作进程重启或换机后仍可按已发布的选品重新排版。
+_print_editions = MemoryCache(default_ttl=8 * 24 * 3600, max_size=4)
 
 # 中文字体：随仓库发布的字体优先，其次系统字体。
 #
@@ -158,10 +163,20 @@ def _selection_sheet(workbook, selection):
     sheet.page_setup.fitToHeight = 0
 
 
-def _selection_pdf(pdf, font_name, selection, english):
+def _pdf_footer(pdf, font_name, text):
+    # 正文已预留 15 mm。把末行放进该区域，避免正文刚排满时单独生成一页。
+    margin = pdf.b_margin
+    pdf.set_auto_page_break(auto=False)
+    pdf.set_y(-margin)
+    pdf.set_font(font_name, '', 8)
+    pdf.cell(0, 8, text, new_x='LMARGIN', new_y='NEXT', align='C')
+    pdf.set_auto_page_break(auto=True, margin=margin)
+
+
+def _selection_pdf(pdf, font_name, rows, english):
     last = None
     sections = _SECTIONS_EN if english else _SECTIONS
-    for item in reading_rows(selection, english):
+    for item in rows:
         if pdf.will_page_break(36):
             pdf.add_page()
             last = None
@@ -185,7 +200,7 @@ def _selection_pdf(pdf, font_name, selection, english):
         pdf.ln(2)
 
 
-def _issue_pdf(pdf, font_name, report, selection, english):
+def _issue_pdf(pdf, font_name, report, selection, rows, english):
     # 标题
     pdf.set_font(font_name, '', 16)
     title = f'Foreign Books Weekly - {report.week_end}' if english else report.title
@@ -204,22 +219,14 @@ def _issue_pdf(pdf, font_name, report, selection, english):
     pdf.ln(3)
 
     # 详细内容
-    _selection_pdf(pdf, font_name, selection, english)
+    _selection_pdf(pdf, font_name, rows, english)
     # 页脚
     footer = (
         'Foreign Books Weekly - Verify the print ISBN and delivery date before ordering.'
         if english
         else '外文书店  ·  采购前请核对纸书 ISBN、到仓价和实际交期。'
     )
-    pdf.set_font(font_name, '', 8)
-    pdf.cell(
-        0,
-        10,
-        footer,
-        new_x='LMARGIN',
-        new_y='NEXT',
-        align='C',
-    )
+    _pdf_footer(pdf, font_name, footer)
 
 
 class ExportService:
@@ -283,7 +290,9 @@ class ExportService:
         pdf.multi_cell = _patched_multi_cell
         return pdf
 
-    def export_weekly_report_pdf(self, report, prepared: dict | None = None) -> BytesIO | None:
+    def export_weekly_report_pdf(
+        self, report, prepared: dict | None = None, *, compact: bool = False
+    ) -> BytesIO | None:
         """导出周报为PDF
 
         Args:
@@ -291,6 +300,7 @@ class ExportService:
             prepared: 可选，presentation 准备数据（安全摘要 / 校验总量）。
                 缺省时自动用 prepare_report_presentation(report) 生成，绝不使用
                 未校验的 report.summary，也不改写 ORM 字段。
+            compact: 精简打印版只排选品正文，保留所有条目，不按页数截断。
 
         Returns:
             BytesIO: PDF文件流
@@ -298,6 +308,17 @@ class ExportService:
         try:
             if prepared is None:
                 prepared = prepare_report_presentation(report)
+
+            selection = prepared['content'].get('selection')
+            rows = reading_rows(selection) if selection else []
+            if compact:
+                if not selection:
+                    return None
+                # 同一期可能刷新，目录书目也可能改期或隐藏。每次先复核可见行再复用文件。
+                key = json.dumps([report.title, report.week_end.isoformat(), selection, rows], sort_keys=True)
+                cached = _print_editions.get(key)
+                if cached is not None:
+                    return BytesIO(cached)
 
             # 创建PDF对象
             pdf = FPDF()
@@ -309,9 +330,14 @@ class ExportService:
             pdf = self._safe_pdf(pdf, font_name, has_chinese_font)
 
             pdf.add_page()
-            selection = prepared['content'].get('selection')
             if selection:
-                _issue_pdf(pdf, font_name, report, selection, not has_chinese_font)
+                if not has_chinese_font:
+                    rows = reading_rows(selection, english=True)
+                _issue_pdf(pdf, font_name, report, selection, rows, not has_chinese_font)
+                if compact:
+                    data = bytes(pdf.output())
+                    _print_editions.set(key, data)
+                    return BytesIO(data)
                 if not prepared['content'].get('total_books') or not has_chinese_font:
                     return BytesIO(pdf.output())
                 pdf.add_page()
@@ -421,15 +447,7 @@ class ExportService:
                     pdf.ln(5)
 
             # 页脚
-            pdf.set_font(font_name, '', 8)
-            pdf.cell(
-                0,
-                10,
-                f'© {report.report_date.year} BookRank - 纽约时报畅销书排行榜',
-                new_x='LMARGIN',
-                new_y='NEXT',
-                align='C',
-            )
+            _pdf_footer(pdf, font_name, f'© {report.report_date.year} BookRank - 纽约时报畅销书排行榜')
 
             # 输出到内存流
             buffer = BytesIO()
