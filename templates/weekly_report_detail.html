@@ -410,9 +410,15 @@
                 {{ _('导出周报') }}
             </h3>
             <div class="export-links">
+                {% if selection %}
+                <a href="{{ url_for('main.export_weekly_report', date=report.report_date.isoformat(), format='print') }}" class="btn btn-outline">
+                    <svg class="icon" width="16" height="16"><use href="#icon-file-pdf"/></svg>
+                    {{ 'Print edition' if _locale == 'en' else '精简打印版' }} PDF
+                </a>
+                {% endif %}
                 <a href="{{ url_for('main.export_weekly_report', date=report.report_date.strftime('%Y-%m-%d'), format='pdf') }}" class="btn btn-outline">
                     <svg class="icon" width="16" height="16"><use href="#icon-file-pdf"/></svg>
-                    {{ _('导出') }} PDF
+                    {% if selection %}{{ 'Full report' if _locale == 'en' else '完整版' }}{% else %}{{ _('导出') }}{% endif %} PDF
                 </a>
                 <a href="{{ url_for('main.export_weekly_report', date=report.report_date.strftime('%Y-%m-%d'), format='excel') }}" class="btn btn-outline">
                     <svg class="icon" width="16" height="16"><use href="#icon-file-excel"/></svg>

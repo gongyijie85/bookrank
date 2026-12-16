@@ -55,6 +55,32 @@ def mock_report_no_content():
     return report
 
 
+@pytest.mark.parametrize('recommendations', [14, 15, 16, 17])
+def test_copyright_stays_with_the_last_recommendation(export_service, mock_report, recommendations):
+    """同一期的榜单附录恰好排到页底时，版权不能独占新页或盖住推荐理由。"""
+    body = json.loads(mock_report.content)
+    body['top_changes'] = body['top_changes'][:1] * 10
+    body['featured_books'] *= recommendations
+    mock_report.content = json.dumps(body)
+    pdf = FPDF()
+    cell = pdf.cell
+    positions = []
+
+    def record(width, height, text, **kwargs):
+        result = cell(width, height, text, **kwargs)
+        if '推荐理由' in text or '©' in text:
+            positions.append((pdf.page_no(), pdf.get_y() - height, pdf.get_y(), text))
+        return result
+
+    with patch('app.services.export_service.FPDF', return_value=pdf), patch.object(pdf, 'cell', record):
+        assert export_service.export_weekly_report_pdf(mock_report)
+    assert len(positions) == recommendations + 1
+    last, copyright_line = positions[-2:]
+    assert '©' in copyright_line[3]
+    assert last[0] == copyright_line[0] == len(pdf.pages)
+    assert last[2] <= copyright_line[1] < copyright_line[2] <= pdf.h
+
+
 class TestInitPdfFont:
     """测试 _init_pdf_font"""
 

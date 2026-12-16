@@ -3,6 +3,7 @@ import logging
 import os
 import re
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -1993,7 +1994,7 @@ def weekly_report_detail(date):
 
 @main_bp.route('/reports/weekly/<date>/export')
 def export_weekly_report(date):
-    """导出周报（PDF/Markdown）"""
+    """导出周报完整版、选品精简打印版或 Excel。"""
 
     from flask import send_file
 
@@ -2019,10 +2020,13 @@ def export_weekly_report(date):
                 return render_adaptive('error.html', message='周报不存在', back_url='/reports/weekly')
 
         format_type = request.args.get('format', 'pdf').lower()
-        if format_type not in ['pdf', 'excel']:
-            return render_adaptive('error.html', message='不支持的导出格式', back_url=f'/reports/weekly/{date}')
-
         export_config: dict[str, dict[str, Any]] = {
+            'print': {
+                'export_method': partial(export_service.export_weekly_report_pdf, compact=True),
+                'error_message': '精简打印版导出失败',
+                'filename': f'bookrank-weekly-print-{date}.pdf',
+                'mimetype': 'application/pdf',
+            },
             'pdf': {
                 'export_method': export_service.export_weekly_report_pdf,
                 'error_message': 'PDF导出失败',
@@ -2037,8 +2041,12 @@ def export_weekly_report(date):
             },
         }
 
+        if format_type not in export_config:
+            return render_adaptive('error.html', message='不支持的导出格式', back_url=f'/reports/weekly/{date}')
         config = export_config[format_type]
         prepared = prepare_report_presentation(report, locale=str(get_locale() or 'zh'))
+        if format_type == 'print' and not prepared['content'].get('selection'):
+            return render_adaptive('error.html', message='该期暂无选品打印版', back_url=f'/reports/weekly/{date}'), 404
         buffer = config['export_method'](report, prepared=prepared)
         if not buffer:
             return render_adaptive('error.html', message=config['error_message'], back_url=f'/reports/weekly/{date}')

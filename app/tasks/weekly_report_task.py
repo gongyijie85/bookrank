@@ -6,6 +6,7 @@ import threading
 from typing import cast
 
 from ..models.schemas import WeeklyReport
+from ..services.export_service import ExportService
 from ..services.weekly_report_service import WeeklyReportService
 from ..utils.error_handler import ErrorCategory, log_error
 from ..utils.service_helpers import require_service
@@ -56,6 +57,9 @@ def generate_weekly_report(force_regenerate: bool = False) -> WeeklyReport | Non
 
         if report:
             logger.info(f'周报生成成功: {report.title}')
+            # 周刊已提交。打印版排版失败时仍发布网页，下载请求可以重新生成。
+            if ExportService().export_weekly_report_pdf(report, compact=True) is None:
+                logger.warning('本期精简打印版将于下载时重试')
             return report
         else:
             logger.error('周报生成失败')

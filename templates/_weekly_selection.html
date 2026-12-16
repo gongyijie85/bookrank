@@ -60,6 +60,7 @@
         <p>{{ 'No fresh data from' if en else '本次未取得更新，已保留同一期可用记录' }} · {{ selection.unavailable|join(' / ') }}</p>
         {% endif %}
         <a href="{{ url_for('main.export_weekly_report',date=report.report_date.isoformat(),format='excel') }}">{{ 'Download buying worksheet' if en else '下载采购与运营跟进表' }} ↓</a>
-        <a href="{{ url_for('main.export_weekly_report',date=report.report_date.isoformat(),format='pdf') }}">{{ 'Export PDF' if en else '导出 PDF' }} ↓</a>
+        <a href="{{ url_for('main.export_weekly_report',date=report.report_date.isoformat(),format='print') }}">{{ 'Print edition' if en else '精简打印版' }} PDF ↓</a>
+        <a href="{{ url_for('main.export_weekly_report',date=report.report_date.isoformat(),format='pdf') }}">{{ 'Full report' if en else '完整版' }} PDF ↓</a>
     </footer>
 </section>
