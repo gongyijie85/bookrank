@@ -6,11 +6,12 @@ from pathlib import Path
 
 from fpdf import FPDF
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font
+from openpyxl.styles import Alignment, Font, PatternFill
 
 from ..utils.date_helpers import format_chinese_date, parse_report_content
 from ..utils.error_handler import ErrorCategory, log_error
 from ..utils.weekly_report_presentation import prepare_report_presentation
+from .weekly_selection import overview, reading_rows
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,140 @@ def excel_wrapped_row_height(
         lines += max(1, -(-visual_width // int(width)))  # ceil
     lines = max(min_lines, min(lines, max_lines))
     return round(lines * _EXCEL_LINE_HEIGHT_POINTS, 2)
+
+
+_SECTIONS = {'picks': '海外畅销书', 'recent': '本周新出版', 'upcoming': '出版预告', 'news': '行业资讯'}
+_SECTIONS_EN = {
+    'picks': 'Overseas bestsellers',
+    'recent': 'New releases',
+    'upcoming': 'Coming soon',
+    'news': 'Publishing news',
+}
+
+
+def _selection_sheet(workbook, selection):
+    sheet = workbook.create_sheet('选品跟进')
+    workbook.active = sheet
+    sheet.freeze_panes = 'C2'
+    sheet.sheet_view.showGridLines = False
+    sheet.append(
+        [
+            '栏目',
+            '书名或报道',
+            'ISBN-13（待核版）',
+            '日期',
+            '来源与依据',
+            '采购建议',
+            '运营建议',
+            '到仓价（元）',
+            '起订量',
+            '预计到仓',
+            '跟进人',
+            '进展',
+        ]
+    )
+    for col, width in zip('ABCDEFGHIJKL', (14, 36, 18, 15, 31, 38, 38, 17, 12, 16, 14, 24), strict=True):
+        sheet.column_dimensions[col].width = width
+    for cell in sheet[1]:
+        cell.font = Font(bold=True, color='FFFFFF')
+        cell.fill = PatternFill('solid', fgColor='14564D')
+        cell.alignment = Alignment(vertical='center')
+    sheet.row_dimensions[1].height = 28
+    for index, item in enumerate(reading_rows(selection), 2):
+        values = [
+            _SECTIONS[item['section']],
+            item['title'],
+            item.get('isbn', ''),
+            item['day'],
+            item['note'],
+            item['buy'],
+            item['merch'],
+        ]
+        sheet.row_dimensions[index].height = max(76, (len(item['title']) // 24 + 1) * 17)
+        for column in range(1, 13):
+            cell = sheet.cell(index, column)
+            if column <= len(values):
+                # 书名和新闻标题来自外部，即便以等号开头也必须按文本写入。
+                cell.value = values[column - 1]
+                cell.data_type = 's'
+                if index % 2 == 0:
+                    cell.fill = PatternFill('solid', fgColor='EDF5F0')
+            else:
+                cell.fill = PatternFill('solid', fgColor='FFF3CF')
+            cell.alignment = Alignment(vertical='center', wrap_text=True)
+        if item['url'].startswith('https://'):
+            sheet.cell(index, 5).hyperlink = item['url']
+            sheet.cell(index, 5).font = Font(color='135A80', underline='single')
+    sheet.auto_filter.ref = sheet.dimensions
+    sheet.print_title_rows = '1:1'
+    sheet.sheet_properties.pageSetUpPr.fitToPage = True
+    sheet.page_setup.orientation = 'landscape'
+    sheet.page_setup.fitToWidth = 1
+    sheet.page_setup.fitToHeight = 0
+
+
+def _selection_pdf(pdf, font_name, selection, english):
+    last = None
+    sections = _SECTIONS_EN if english else _SECTIONS
+    for item in reading_rows(selection, english):
+        if pdf.will_page_break(36):
+            pdf.add_page()
+            last = None
+        if last != item['section']:
+            pdf.set_font(font_name, 'B', 12)
+            pdf.set_text_color(12, 86, 75)
+            pdf.cell(0, 8, sections[item['section']], new_x='LMARGIN', new_y='NEXT')
+            pdf.set_text_color(24, 42, 46)
+            last = item['section']
+        pdf.set_font(font_name, 'B', 10)
+        link = item['url'] if item['url'].startswith('https://') else ''
+        pdf.multi_cell(0, 5, item['title'], new_x='LMARGIN', new_y='NEXT', link=link, align='L')
+        pdf.set_font(font_name, '', 9)
+        note = '  ·  '.join(filter(None, [item['note'], item['day'], item.get('isbn')]))
+        for text in (
+            note,
+            ('Buying  ' if english else '采购  ') + item['buy'],
+            ('Merchandising  ' if english else '运营  ') + item['merch'],
+        ):
+            pdf.multi_cell(0, 4.6, text, new_x='LMARGIN', new_y='NEXT', align='L')
+        pdf.ln(2)
+
+
+def _issue_pdf(pdf, font_name, report, selection, english):
+    # 标题
+    pdf.set_font(font_name, '', 16)
+    title = f'Foreign Books Weekly - {report.week_end}' if english else report.title
+    pdf.cell(0, 10, title, new_x='LMARGIN', new_y='NEXT', align='C')
+
+    # 元数据
+    pdf.set_font(font_name, '', 10)
+    stamp = ('As of ' if english else '资料截至 ') + selection['as_of']
+    pdf.cell(0, 8, stamp, new_x='LMARGIN', new_y='NEXT', align='C')
+    # 摘要
+    pdf.set_font(font_name, 'B', 12)
+    pdf.cell(0, 10, 'This week' if english else '本周概览', new_x='LMARGIN', new_y='NEXT', align='L')
+    pdf.set_font(font_name, '', 10)
+    summary = overview(selection, english)
+    pdf.multi_cell(0, 5, summary, new_x='LMARGIN', new_y='NEXT', align='L')
+    pdf.ln(3)
+
+    # 详细内容
+    _selection_pdf(pdf, font_name, selection, english)
+    # 页脚
+    footer = (
+        'Foreign Books Weekly - Verify the print ISBN and delivery date before ordering.'
+        if english
+        else '外文书店  ·  采购前请核对纸书 ISBN、到仓价和实际交期。'
+    )
+    pdf.set_font(font_name, '', 8)
+    pdf.cell(
+        0,
+        10,
+        footer,
+        new_x='LMARGIN',
+        new_y='NEXT',
+        align='C',
+    )
 
 
 class ExportService:
@@ -170,10 +305,16 @@ class ExportService:
 
             # 添加中文字体支持
             has_chinese_font = self._init_pdf_font(pdf)
-            font_name = 'SimHei' if has_chinese_font else 'Arial'
+            font_name = 'SimHei' if has_chinese_font else 'Helvetica'
             pdf = self._safe_pdf(pdf, font_name, has_chinese_font)
 
             pdf.add_page()
+            selection = prepared['content'].get('selection')
+            if selection:
+                _issue_pdf(pdf, font_name, report, selection, not has_chinese_font)
+                if not prepared['content'].get('total_books') or not has_chinese_font:
+                    return BytesIO(pdf.output())
+                pdf.add_page()
 
             # 标题
             pdf.set_font(font_name, '', 16)
@@ -394,6 +535,8 @@ class ExportService:
             # 与 PDF 同一入口：非对象或非法 JSON 不再让整次导出失败。
             content = parse_report_content(report)
             if content:
+                if content.get('selection'):
+                    _selection_sheet(wb, content['selection'])
                 # 重要变化
                 if content.get('top_changes'):
                     ws[f'A{row}'] = '重要变化'

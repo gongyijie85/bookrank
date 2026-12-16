@@ -1,16 +1,17 @@
 {% extends 'base.html' %}
 {% from '_weekly_lang_sync.html' import weekly_lang_sync %}
 {% set _locale = get_locale() %}
+{% set weekly_name = '外文书店·外文原版书选品周刊' if _locale == 'zh' else 'Foreign Books Weekly' %}
 
-{% block title %}{{ _('畅销书周报') }} - BookRank{% endblock %}
-{% block og_title %}{{ _('畅销书周报') }} - BookRank{% endblock %}
-{% block twitter_title %}{{ _('畅销书周报') }} - BookRank{% endblock %}
+{% block title %}{{ weekly_name }} - BookRank{% endblock %}
+{% block og_title %}{{ weekly_name }} - BookRank{% endblock %}
+{% block twitter_title %}{{ weekly_name }} - BookRank{% endblock %}
 
 {% block breadcrumbs %}
 {% from '_breadcrumbs.html' import breadcrumbs %}
 {{ breadcrumbs([
     {'label': _('首页'), 'key': 'nav_home', 'url': url_for('main.index')},
-    {'label': _('畅销书周报'), 'key': 'nav_weekly', 'url': url_for('main.weekly_reports')}
+    {'label': weekly_name, 'key': 'nav_weekly', 'url': url_for('main.weekly_reports', lang=_locale)}
 ], csp_nonce()) }}
 {% endblock %}
 
@@ -21,12 +22,14 @@
 <header class="page-header">
     <p class="charts-kicker">{{ _('周报') }}</p>
     <h1 class="page-title">
-        {{ _('畅销书周报') }}
+        {{ weekly_name }}
     </h1>
-    <p class="charts-source" data-i18n="wr_subtitle">{{ _('纽约时报畅销书榜单的每周变化趋势') }}</p>
+    <p class="charts-source">{{ '海外畅销书 · 出版预告 · 行业资讯 · 采购与运营建议' if _locale == 'zh' else 'Bestsellers · Forthcoming titles · Publishing news · Buying and merchandising' }}</p>
     <p class="page-subtitle">
         {{ reports|length }} {{ _('期') }}
-        {% if latest_report and latest_report.week_end %}
+        {% if reports and reports[0].content_data.selection %}
+        · {{ _('更新至') }} {{ reports[0].content_data.selection.as_of }}
+        {% elif latest_report and latest_report.week_end %}
         · {{ _('更新至') }} {{ latest_report.week_end.strftime('%Y-%m-%d') }}
         {% endif %}
     </p>
@@ -37,7 +40,7 @@
 {% if is_generating %}
 <div id="generating-banner" class="generating-banner" role="status" aria-live="polite">
     <span class="generating-banner-icon" aria-hidden="true">&#9881;</span>
-    <span>{{ _('本周周报正在生成中（调用纽约时报 API），约 1-2 分钟后请刷新页面。') }}</span>
+    <span>{{ _('本期周报正在生成中，请稍后刷新查看') }}</span>
 </div>
 <script nonce="{{ csp_nonce() }}">
 (function() {
@@ -134,7 +137,7 @@
                 <div class="news-card-content">
                     <div class="news-header">
                         <h3 class="news-title">
-                            <a href="{{ url_for('main.weekly_report_detail', date=report.report_date.strftime('%Y-%m-%d')) }}">
+                            <a href="{{ url_for('main.weekly_report_detail', date=report.report_date.strftime('%Y-%m-%d'), lang=_locale) }}">
                                 {{ shown_title }}
                             </a>
                         </h3>
@@ -157,7 +160,10 @@
                     <!-- 新闻亮点 -->
                     <div class="news-highlights">
                         <ul class="highlights-list">
-                            {% if report.content_data %}
+                            {% if report.content_data.selection %}
+                            <li>{{ report.content_data.selection.picks | length }} {{ '本选品' if _locale == 'zh' else 'picks' }}</li>
+                            <li>{{ report.content_data.selection.news | length }} {{ '条资讯' if _locale == 'zh' else 'news items' }}</li>
+                            {% elif report.content_data %}
                             {% set content = report.content_data %}
                             {% if content.total_books_known %}
                             <li>
@@ -189,7 +195,7 @@
                     
                     <!-- 操作按钮 -->
                     <div class="news-actions">
-                        <a href="{{ url_for('main.weekly_report_detail', date=report.report_date.strftime('%Y-%m-%d')) }}" class="btn btn-primary">
+                        <a href="{{ url_for('main.weekly_report_detail', date=report.report_date.strftime('%Y-%m-%d'), lang=_locale) }}" class="btn btn-primary">
                             <svg class="icon" width="16" height="16"><use href="#icon-eye"/></svg>
                             {{ _('查看详情') }}
                         </a>
@@ -226,9 +232,9 @@
                 {{ _('关于周报') }}
             </h3>
             <div class="section-content">
-                <p>{{ _('畅销书周报每周自动生成') }}，{{ _('总结纽约时报畅销书榜单的变化趋势、亮点书籍和值得关注的变动。') }}</p>
+                <p>{{ '选品周刊每周自动汇总海外榜单、公开书目和出版业动态。' if _locale == 'zh' else 'Each issue draws on overseas rankings, public catalogues and publishing news.' }}</p>
                 <ul class="list-disc">
-                    <li>{{ _('每周一更新上周周报') }}</li>
+                    <li>{{ '每周五更新，具体数据日期见各条目。' if _locale == 'zh' else 'Updated on Fridays. See individual entries for source dates.' }}</li>
                     <li>{{ _('包含榜单变化分析') }}</li>
                     <li>{{ _('推荐值得关注的书籍') }}</li>
                     <li>{{ _('提供趋势分析和洞察') }}</li>

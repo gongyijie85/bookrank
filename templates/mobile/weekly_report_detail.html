@@ -8,10 +8,10 @@
 
 {% block header %}
 <header class="m-header">
-    <a href="/reports/weekly" class="m-header-btn" aria-label="{{ _('返回') }}">
+    <a href="/reports/weekly?lang={{ get_locale() }}" class="m-header-btn" aria-label="{{ _('返回') }}">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
     </a>
-    <span class="m-header-title">{{ _('周报详情') }}</span>
+    <span class="m-header-title">{{ ('选品周刊' if get_locale() == 'zh' else 'Books Weekly') if selection else _('周报详情') }}</span>
     <button type="button" class="m-header-btn" data-share-url="{{ request.url }}"
             data-share-title="{{ displayed_report_title }}"
             data-share-copied="{{ _('链接已复制到剪贴板') }}"
@@ -29,7 +29,7 @@
     <div class="m-report-hero-date">{{ report.week_start.strftime('%m.%d') }} - {{ report.week_end.strftime('%m.%d') }} · {{ _('第 %(week)s 周', week=report.week_end.strftime('%V')) }}</div>
     <h1 class="m-report-hero-period">{{ displayed_report_title }}</h1>
 
-    {% if content %}
+    {% if content and not selection %}
     <div class="m-report-hero-stats">
         <div class="m-report-hero-stat">
             {# 未知总量渲染的是本地化占位文案（如 "Data pending" / "数据待补全"），
@@ -54,7 +54,9 @@
 </section>
 
 <!-- 本周概览 -->
-{% if safe_summary %}
+{% if selection %}
+{% include '_weekly_selection.html' %}
+{% elif safe_summary %}
 <section class="m-report-section">
     <h2 class="m-report-section-title">{{ _('本周概览') }}</h2>
     <p class="m-report-overview-text">{{ safe_summary }}</p>
@@ -180,7 +182,7 @@
     {# 完整的本地化「生成时间」短语：此前只是把 locale 片段 '生成'/'generated'
        紧贴时间戳，英文会渲染成 '12:29generated'（无空格、不成句）。 #}
     <span class="m-text-sm m-text-hint">{{ _('生成于 %(time)s', time=report.created_at.strftime('%Y-%m-%d %H:%M')) }}</span>
-    <a href="/reports/weekly" class="m-btn m-btn-outline m-btn-sm">{{ _('返回列表') }}</a>
+    <a href="/reports/weekly?lang={{ get_locale() }}" class="m-btn m-btn-outline m-btn-sm">{{ _('返回列表') }}</a>
 </div>
 
 {% endblock %}

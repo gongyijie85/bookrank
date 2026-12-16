@@ -11,6 +11,7 @@ import threading
 from datetime import UTC, datetime
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
@@ -285,6 +286,12 @@ def _start_background_tasks(app, book_service, translation_service, google_clien
             name='周报启动检查',
         )
         app.logger.info(f'📅 周报启动检查已安排（{initial_delay}秒后）')
+        _scheduler.add_job(
+            func=_scheduler_wrapper(app, _refresh_weekly_selection),
+            trigger=CronTrigger(day_of_week='fri', hour=6, minute=0, timezone=UTC),
+            id='weekly_selection',
+            name='外文原版书选品周刊',
+        )
 
     # 2. 新书速递自动同步（每天一次，翻译服务不可用时仍同步英文原始数据）
     from datetime import timedelta
@@ -682,6 +689,13 @@ def shutdown_scheduler(app):
 
 
 # ==================== 任务函数（与原实现一致） ====================
+
+
+def _refresh_weekly_selection(app):
+    from .tasks.weekly_report_task import generate_weekly_report
+
+    if not generate_weekly_report(force_regenerate=True):
+        app.logger.warning('本次选品周刊未更新，仍可阅读已有周报')
 
 
 def _weekly_report_task(app):

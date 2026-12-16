@@ -1,13 +1,14 @@
 {% extends "mobile/base.html" %}
 
-{% block title %}{{ _('周报') }} - BookRank{% endblock %}
+{% set weekly_name = '外文书店·外文原版书选品周刊' if get_locale() == 'zh' else 'Foreign Books Weekly' %}
+{% block title %}{{ weekly_name }} - BookRank{% endblock %}
 
 {% block header %}
 <header class="m-header">
     <a href="/" class="m-header-btn" aria-label="{{ _('返回') }}">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
     </a>
-    <h1 class="m-header-title">{{ _('周报') }}</h1>
+    <h1 class="m-header-title">{{ weekly_name }}</h1>
     <div class="m-header-placeholder"></div>
 </header>
 {% endblock %}
@@ -24,7 +25,9 @@
 <div class="m-report-intro" style="padding-top: calc(var(--btn-height) + var(--space-2));">
     <p class="m-report-intro-count">
         {{ reports|length }} {{ _('期') }}
-        {% if latest_report and latest_report.week_end %}
+        {% if reports and reports[0].content_data.selection %}
+        · {{ _('更新至') }} {{ reports[0].content_data.selection.as_of }}
+        {% elif latest_report and latest_report.week_end %}
         · {{ _('更新至') }} {{ latest_report.week_end.strftime('%Y-%m-%d') }}
         {% endif %}
     </p>
@@ -74,13 +77,15 @@
                 {% if show_period or content.total_books_known %}
                 <p class="m-report-sub">
                     {% if show_period %}{{ report.week_start.strftime('%m.%d') }} - {{ report.week_end.strftime('%m.%d') }}{% endif %}
-                    {% if content.total_books_known %}
+                    {% if content.selection %}
+                    · {{ content.selection.picks | length }} {{ '本选品' if get_locale() == 'zh' else 'picks' }}
+                    {% elif content.total_books_known %}
                     {% if show_period %} · {% endif %}
                     {% if get_locale() == 'en' %}{{ content.total_books_display }} {{ _('上榜记录')|lower }}{% else %}{{ content.total_books_display }} {{ _('条') }} {{ _('上榜记录') }}{% endif %}
                     {% endif %}
                 </p>
                 {% endif %}
-                {% if content.total_new_known or content.total_rising_known or content.total_falling_known %}
+                {% if not content.selection and (content.total_new_known or content.total_rising_known or content.total_falling_known) %}
                 <div class="m-report-chips">
                     {% if content.total_new_known %}
                     <span class="m-report-chip">{{ _('新上榜') }} {{ content.total_new_display }}</span>
