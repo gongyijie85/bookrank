@@ -169,6 +169,8 @@ def localize_report_title(title: str | None, locale: str | None = None) -> str:
         return raw
     if raw == _STANDARD_PLAIN_TITLE_ZH:
         return _STANDARD_PLAIN_TITLE_EN
+    if re.fullmatch(r'外文书店·外文原版书选品周刊 · \d{4}-\d{2}-\d{2}', raw):
+        return f'Foreign Books Weekly · {raw[-10:]}'
     match = _STANDARD_TITLE_RE.match(raw)
     if not match:
         return raw
@@ -408,6 +410,10 @@ def prepare_report_presentation(
     week_start = getattr(report, 'week_start', None)
     week_end = getattr(report, 'week_end', None)
     summary = build_factual_summary(totals, week_start, week_end, locale)
+    if prepared.get('selection'):
+        from ..services.weekly_selection import overview
+
+        summary = overview(prepared['selection'], english=_resolve_locale(locale) == 'en')
 
     prepared['summary'] = summary
     prepared['summary_source'] = 'derived'

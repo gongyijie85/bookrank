@@ -1,0 +1,65 @@
+{% set en = get_locale() == 'en' %}
+{% set groups = [
+    ('picks', 'Overseas bestsellers' if en else '海外畅销书'),
+    ('recent', 'New releases' if en else '本周新出版'),
+    ('upcoming', 'Next six weeks' if en else '未来六周出版预告'),
+    ('news', 'Publishing news' if en else '出版业动态')
+] %}
+<link rel="stylesheet" href="{{ url_for('static',filename='css/weekly-selection.css') }}">
+<section class="selection-digest">
+    <header class="selection-intro">
+        <small>{{ 'EDITOR’S NOTE' if en else '本期选品提示' }}　/　{{ selection.as_of }}</small>
+        <p>{{ safe_summary }}</p>
+        <span>{{ 'Confirm the print ISBN and landed price. Publication dates are not delivery dates.' if en else '询价前请核对纸书 ISBN 和到仓价。海外出版日与国内到仓日分开确认。' }}</span>
+    </header>
+    <nav class="selection-index" aria-label="{{ 'In this issue' if en else '本期目录' }}">
+        {% for key, heading in groups %}
+        {% set count = selection_rows | selectattr('section','equalto',key) | list | length %}
+        {% if count %}<a href="#selection-{{ key }}">{{ heading }} <b>{{ count }}</b></a>{% endif %}
+        {% endfor %}
+    </nav>
+    {% for key, heading in groups %}
+    {% set entries = selection_rows | selectattr('section','equalto',key) | list %}
+    {% if entries %}
+    <section class="selection-section" id="selection-{{ key }}" aria-labelledby="selection-heading-{{ key }}">
+        <h2 id="selection-heading-{{ key }}">{{ heading }}</h2>
+        {% for row in entries %}
+        <details class="selection-item" {% if loop.first %}open{% endif %}>
+            <summary>
+                <span>
+                    <strong>{{ row.title }}</strong>
+                    <small>{{ row.note }}{% if row.day %}　·　{{ row.day }}{% endif %}</small>
+                </span>
+            </summary>
+            <div class="selection-actions">
+                <div><b>{{ 'Buying' if en else '采购' }}</b><p>{{ row.buy }}</p></div>
+                <div><b>{{ 'Merchandising' if en else '运营' }}</b><p>{{ row.merch }}</p></div>
+            </div>
+            <div class="selection-links">
+                {% if row.isbn %}<span>ISBN {{ row.isbn }}</span>{% endif %}
+                {% if row.id is defined %}
+                <a href="{{ url_for('main.new_book_detail', book_id=row.id) }}">{{ 'Catalogue record' if en else '查阅书目' }} →</a>
+                {% else %}
+                <a href="{{ row.url }}" target="_blank" rel="noopener noreferrer">{{ row.source }} · {{ 'Source' if en else '查看来源' }} ↗</a>
+                {% endif %}
+            </div>
+            {% if key != 'news' %}
+            <details class="selection-inquiry">
+                <summary>{{ 'Supplier enquiry' if en else '查看询价文字' }}</summary>
+                <textarea rows="3" readonly aria-label="{{ 'Supplier enquiry' if en else '可复制的询价文字' }}">{% if en %}Please confirm the language, binding and print ISBN for {{ row.title }}{% if row.isbn %} (ISBN {{ row.isbn }}){% elif row.author %} by {{ row.author }}{% endif %}. Could you quote the landed unit cost, minimum order, order deadline and expected delivery date?{% else %}您好，请帮忙核实《{{ row.title }}》{% if row.isbn %}（ISBN {{ row.isbn }}）{% elif row.author %}（{{ row.author }}，{{ row.source }}）{% endif %}的语种、装帧和纸书书号，并提供含税到仓单价、起订量、截单日和预计到仓日。谢谢！{% endif %}</textarea>
+            </details>
+            {% endif %}
+        </details>
+        {% endfor %}
+    </section>
+    {% endif %}
+    {% endfor %}
+    <footer class="selection-footer">
+        <p>{{ 'Dates refer to the ABA sales week, NYT list date, publisher release date or news publication date. Positive changes are places gained, not sales.' if en else '榜单日期分别取美国独立书店榜（ABA）的销售周末和纽约时报（NYT）的榜单日期。升降数字仅表示名次变化。书目和报道按各自发布日期列示。' }}</p>
+        {% if selection.unavailable %}
+        <p>{{ 'No fresh data from' if en else '本次未取得更新，已保留同一期可用记录' }} · {{ selection.unavailable|join(' / ') }}</p>
+        {% endif %}
+        <a href="{{ url_for('main.export_weekly_report',date=report.report_date.isoformat(),format='excel') }}">{{ 'Download buying worksheet' if en else '下载采购与运营跟进表' }} ↓</a>
+        <a href="{{ url_for('main.export_weekly_report',date=report.report_date.isoformat(),format='pdf') }}">{{ 'Export PDF' if en else '导出 PDF' }} ↓</a>
+    </footer>
+</section>

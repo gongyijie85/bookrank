@@ -12,8 +12,9 @@ from flask import current_app
 
 from ..models.book import Book
 from ..models.schemas import WeeklyReport, db
+from ..tasks.weekly_report_task_helpers import compute_expected_week_range
 from ..utils.book_filters import get_category_update_frequency
-from ..utils.date_helpers import format_chinese_date
+from ..utils.date_helpers import format_chinese_date, parse_report_content
 from ..utils.error_handler import ErrorCategory, log_error
 from ..utils.ranking import classify_listing
 from ..utils.weekly_report_presentation import (
@@ -21,6 +22,7 @@ from ..utils.weekly_report_presentation import (
     has_placeholder_metric,
     summary_conflicts_with_totals,
 )
+from . import weekly_selection
 from .book_service import BookService
 from .list_snapshot_service import save_week_snapshot
 
@@ -124,10 +126,28 @@ class WeeklyReportService:
             # content 只留摘要，完整榜单另存快照表，供排名曲线/年度榜回溯
             completed = weekly_data['completed_category_ids']
             snapshot_rows = weekly_data['snapshot_rows']
-            if existing_report and (not completed or len(completed) != len(weekly_data['categories'])):
+            today = date.today()
+            current = compute_expected_week_range(today) == (week_start, week_end)
+            old = parse_report_content(existing_report) or {}
+            previous = old.get('selection', {})
+            partial = not completed or len(completed) != len(weekly_data['categories'])
+            if existing_report and (partial or (old.get('total_books') and not weekly_data['books'])):
                 # 部分重跑独立提交成功分类，保留上次生成的完整周报。
                 save_week_snapshot(snapshot_rows, week_start, week_end, completed_category_ids=completed)
                 logger.warning('分类采集未全部成功，保留已有周报: %s 至 %s', week_start, week_end)
+                if not current or (previous and old.get('total_books')):
+                    return cast('WeeklyReport', existing_report) if not current else None
+                # 为尚无选品栏的当期旧报补充独立来源，不用残缺的榜单改写已发布的统计。
+                selection = weekly_selection.collect(today, [], previous)
+                selection['releases'] = weekly_selection.release_refs(week_start, week_end, today, previous)
+                if len(selection['unavailable']) == len(weekly_selection.SOURCES) and (
+                    previous or not selection['releases']
+                ):
+                    return None
+                old['selection'] = selection
+                existing_report.content = json.dumps(old, ensure_ascii=False)
+                existing_report.title = f'{weekly_selection.NAME} · {week_end.isoformat()}'
+                db.session.commit()
                 return cast('WeeklyReport', existing_report)
 
             has_books = bool(weekly_data.get('books'))
@@ -166,6 +186,13 @@ class WeeklyReportService:
             }
 
             # 清理内容数据中的重复书名号
+            if current:
+                selection = weekly_selection.collect(today, snapshot_rows or weekly_data['books'], previous)
+                selection['releases'] = weekly_selection.release_refs(week_start, week_end, today, previous)
+                content['selection'] = selection
+                title = f'{weekly_selection.NAME} · {week_end.isoformat()}'
+                summary = weekly_selection.overview(selection)
+
             for key in ['top_changes', 'new_books', 'top_risers', 'longest_running', 'featured_books']:
                 for book in content.get(key, []):
                     if 'title' in book:

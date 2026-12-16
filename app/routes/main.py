@@ -1940,6 +1940,7 @@ def weekly_report_detail(date):
     """周报详情（通过 Service 层）"""
 
     from ..services.weekly_report_service import WeeklyReportService
+    from ..services.weekly_selection import reading_rows
 
     book_service = get_service('book_service')
     if not book_service:
@@ -1973,9 +1974,12 @@ def weekly_report_detail(date):
 
         content_data = parse_report_content(report)
         prepared = prepare_report_presentation(report, content=content_data, locale=str(get_locale() or 'zh'))
+        selection = prepared['content'].get('selection')
         return render_adaptive(
             'weekly_report_detail.html',
             report=report,
+            selection=selection,
+            selection_rows=reading_rows(selection, str(get_locale()) == 'en') if selection else [],
             content=prepared['content'],
             safe_summary=prepared['summary'],
             summary_source=prepared['summary_source'],

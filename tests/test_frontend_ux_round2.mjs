@@ -397,6 +397,20 @@ test('native detail links follow real manual language setter and popstate withou
     assert.equal(detail.searchParams.get('return_to'), h.url().pathname + h.url().search); assert.equal(detail.searchParams.get('lang'), 'zh');
   }
 });
+test('weekly chart failure leaves a readable alternative when the CDN is blocked', () => {
+  const html = source('templates/weekly_report_detail.html');
+  const start = html.indexOf('function createWeeklyChart(');
+  const end = html.indexOf('function applyWeeklyChartTheme(', start);
+  assert.ok(start >= 0 && end > start);
+  for (const lang of ['zh', 'en']) {
+    let message;
+    const canvas = { replaceWith: text => { message = text; } };
+    vm.runInNewContext(html.slice(start, end) + 'createWeeklyChart({canvas}, {});',
+      { canvas, resolveWeeklyLang: () => lang });
+    assert.match(message, lang === 'zh' ? /详细分析/ : /analysis/i);
+  }
+});
+
 test('weekly comparison has no invented prior rank and magnitude is actual places rather than score', () => {
   const text = source('templates/weekly_report_detail.html');
   const start = text.indexOf("// {{ _('周榜对比图') }}");

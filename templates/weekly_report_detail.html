@@ -18,7 +18,7 @@
 {% set _rt_en = report.title|report_title('en') %}
 {{ breadcrumbs([
     {'label': _('首页'), 'key': 'nav_home', 'url': url_for('main.index')},
-    {'label': _('畅销书周报'), 'key': 'nav_weekly', 'url': url_for('main.weekly_reports')},
+    {'label': '选品周刊' if _locale == 'zh' else 'Books Weekly', 'key': 'nav_weekly', 'url': url_for('main.weekly_reports', lang=_locale)},
     {'label': _rt_en if _locale == 'en' else _rt_zh, 'zh': _rt_zh, 'en': _rt_en, 'url': request.url}
 ], csp_nonce()) }}
 {% endblock %}
@@ -58,6 +58,7 @@
             </div>
             {# 只本地化系统生成的标准标题；任意 DB 标题由 helper 原样透传（不改库）。 #}
             <h1 class="news-hero-title">{{ content.title_display if content and content.title_display else report.title }}</h1>
+            {% if not selection %}
             <div class="news-hero-highlights">
                 {% if content %}
                 <div class="highlights-grid">
@@ -100,12 +101,14 @@
                 </div>
                 {% endif %}
             </div>
+            {% endif %}
         </div>
     </div>
 
     <div class="content-section">
         <div class="report-detail-card">
             <!-- 标签页导航 -->
+            {% if not selection or content.total_books %}
             <div class="tab-navigation">
                 <button class="tab-btn active" data-tab="overview">
                     <svg class="icon" width="16" height="16"><use href="#icon-info"/></svg>
@@ -125,10 +128,14 @@
                 </button>
             </div>
 
+            {% endif %}
             <!-- 标签页内容 -->
             <div class="tab-content">
                 <!-- 概览标签页 -->
                 <div class="tab-panel active" id="overview">
+                    {% if selection %}
+                    {% include '_weekly_selection.html' %}
+                    {% else %}
                     <div class="report-summary-section">
                         <h2 class="section-heading">
                             <svg class="icon" width="20" height="20"><use href="#icon-info"/></svg>
@@ -138,6 +145,7 @@
                             {{ safe_summary | markdown | safe }}
                         </div>
                     </div>
+                    {% endif %}
                 </div>
 
                 <!-- 数据可视化标签页 -->
@@ -383,7 +391,7 @@
                 {{ _('导航') }}
             </h3>
             <div class="navigation-links">
-                <a href="{{ url_for('main.weekly_reports') }}" class="btn btn-outline">
+                <a href="{{ url_for('main.weekly_reports', lang=_locale) }}" class="btn btn-outline">
                     <svg class="icon" width="16" height="16"><use href="#icon-arrow-left"/></svg>
                     {{ _('返回周报列表') }}
                 </a>
@@ -1837,6 +1845,12 @@ function currentThemeRoles() {
 const weeklyCharts = [];
 
 function createWeeklyChart(ctx, config) {
+    if (typeof Chart !== 'function') {
+        ctx.canvas.replaceWith(resolveWeeklyLang() === 'en'
+            ? 'Chart unavailable. See the detailed analysis for rankings.'
+            : '图表加载失败，请在“详细分析”中查看排名。');
+        return null;
+    }
     const chart = new Chart(ctx, config);
     weeklyCharts.push(chart);
     applyWeeklyChartTheme(chart);
