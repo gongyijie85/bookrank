@@ -15,6 +15,8 @@ on:
     - cron: '0 8 * * 5,6,0'
   workflow_dispatch:
 
+permissions: {}
+
 concurrency:
   group: trigger-weekly-report
   cancel-in-progress: true

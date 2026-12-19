@@ -17,6 +17,8 @@ on:
     - cron: '20 8 * * *'
   workflow_dispatch:
 
+permissions: {}
+
 concurrency:
   group: trigger-award-cover-sync
   cancel-in-progress: true
