@@ -44,7 +44,7 @@ jobs:
           cache: 'npm'
 
       - name: Install JS deps
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Run ESLint (zero-tolerance)
         run: npm run lint:js
@@ -150,7 +150,7 @@ jobs:
       - name: Check Node & build frontend (#177)
         run: |
           node --version
-          npm ci --ignore-scripts || npm install
+          npm ci --ignore-scripts
           node scripts/build_frontend.mjs
 
       - name: Run unit tests with coverage
@@ -175,6 +175,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Audit locked JS dependencies including development tools
+        run: npm audit --include=dev --package-lock-only
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v5
@@ -205,7 +212,7 @@ jobs:
       # Runs serialize, but only the current main SHA is allowed to deploy.
       group: render-production-current-main-bookrank
       cancel-in-progress: false
-    needs: [lint, lint-frontend, typecheck, i18n-catalog, test]
+    needs: [lint, lint-frontend, typecheck, i18n-catalog, test, dependency-audit]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     steps:
       - uses: actions/checkout@v4

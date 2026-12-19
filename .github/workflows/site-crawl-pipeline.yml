@@ -22,6 +22,8 @@ on:
         type: boolean
         default: false
 
+permissions: {}
+
 concurrency:
   group: site-crawl-pipeline-${{ github.event.inputs.source_id || 'harpercollins' }}
   cancel-in-progress: false
@@ -59,6 +61,8 @@ jobs:
 
   observe:
     needs: wake-and-auto-sync
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Observe phase MUST NOT receive BATCH_IMPORT_SECRET
