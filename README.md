@@ -453,7 +453,7 @@ docker run -p 5000:5000 --env-file .env bookrank
 
 ## 许可证
 
-MIT License
+BookRank 自有代码使用 [MIT License](LICENSE)。内置文泉驿微米黑字体遵从其原始许可（本项目按 Apache-2.0 再分发），完整许可及版权信息见 [assets/fonts/README.md](assets/fonts/README.md)。第三方依赖、书目数据、封面图片和 API 内容仍受各自许可与使用条款约束，不包含在本项目 MIT 授权范围内。
 
 ## 贡献
 

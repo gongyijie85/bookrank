@@ -6,11 +6,18 @@
 | --- | --- |
 | 字体 | 文泉驿微米黑 / WenQuanYi Micro Hei（TTC，含 Micro Hei 与 Micro Hei Mono） |
 | 版本 | `0.2.0-beta`（Debian 打包版本 `0.2.0-beta-4`） |
-| 许可 | **Apache License 2.0**（字体 name 表内嵌声明，license URL `http://www.apache.org/licenses/LICENSE-2.0`） |
+| 许可 | 上游 Apache-2.0 或 GPL-3.0-or-later（带字体嵌入例外）；BookRank 对未修改字体选择 **Apache-2.0** |
 | 大小 | 5 177 387 字节 |
 | sha256 | `2420e8078af796b19a3f6ef13de527a1a91c1e7171eea115926c614ced1009b3` |
 | 轮廓 | `glyf`（TrueType；fpdf2 **不支持 CFF/OTF**，换字体时必须保持 TrueType） |
 | 覆盖 | GBK 全部汉字（Unicode 5.1 的 U+4E00–U+9FC3），实测 `cmap` 34600 条 |
+
+**再分发许可文件（随字体一起保留）**：
+
+- [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)：对应上游 0.2.0-beta 的完整 Apache 2.0 许可。
+- [DEBIAN-COPYRIGHT.txt](DEBIAN-COPYRIGHT.txt)：对应 Debian 0.2.0-beta-4 软件包的版权、原始来源、双许可及第三方贡献记录。
+- [UPSTREAM-README.txt](UPSTREAM-README.txt)、[LICENSE-GPL-3.0.txt](LICENSE-GPL-3.0.txt)：保留上游完整发行说明（含字体嵌入例外、鸣谢及另一许可选项）。这不改变 BookRank 自身的 MIT 许可。
+- 字体原样再分发（未修改），其 SHA-256 已与官方 Debian 包内的同一 TTC 文件逐字节核对。原始文本来自 [Debian 软件包](https://packages.debian.org/sid/fonts-wqy-microhei) 所列的二进制包和上游源码包。
 
 **来源（未做任何修改）**：Debian 软件包 `fonts-wqy-microhei`，取自国内镜像
 
